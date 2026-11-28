@@ -3361,3 +3361,31 @@ select.entrada {
 .compra-item .marco-vacio small {
   display: none;
 }
+
+/* ==========================================================================
+   ADMINISTRACIÓN (alcances de soporte y programación de funciones)
+   ========================================================================== */
+.campo--ancho {
+  grid-column: 1 / -1;
+}
+fieldset.campo {
+  border: 1px solid var(--borde);
+  border-radius: var(--r-2);
+  padding: var(--e-4);
+  margin: 0;
+  min-width: 0;
+}
+fieldset.campo legend {
+  font-weight: 650;
+  padding: 0 6px;
+}
+.tabla-admin td {
+  vertical-align: top;
+}
+.tabla-admin__acciones {
+  white-space: nowrap;
+  text-align: right;
+}
+.tabla-admin__acciones .boton + .boton {
+  margin-left: 4px;
+}

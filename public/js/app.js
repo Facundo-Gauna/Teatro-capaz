@@ -11,6 +11,8 @@ import * as compra from './vistas/compra.js';
 import * as cuenta from './vistas/cuenta.js';
 import * as boleteria from './vistas/boleteria.js';
 import * as informes from './vistas/informes.js';
+import * as admin from './vistas/admin.js';
+import * as programacion from './vistas/programacion.js';
 
 const vista = document.getElementById('vista');
 
@@ -27,6 +29,8 @@ const RUTAS = [
   { patron: /^\/mi-cuenta(?:\/(\w+))?$/, modulo: cuenta, nav: 'cuenta', permiso: 'cuenta' },
   { patron: /^\/boleteria(?:\/(\w+))?$/, modulo: boleteria, nav: 'boleteria', permiso: 'boleteria' },
   { patron: /^\/informes(?:\/(\w+))?$/, modulo: informes, nav: 'informes', permiso: 'informes' },
+  { patron: /^\/admin(?:\/(\w+))?$/, modulo: admin, nav: 'admin', permiso: 'admin' },
+  { patron: /^\/programacion$/, modulo: programacion, nav: 'admin', permiso: 'admin' },
 ];
 
 let actual = null;
@@ -92,6 +96,7 @@ function pintarCabecera(activo) {
   if (u && (u.rol === 'cliente' || u.rol === 'admin')) enlaces.push({ id: 'cuenta', href: '#/mi-cuenta', texto: 'Mi cuenta' });
   if (puede(u, 'boleteria')) enlaces.push({ id: 'boleteria', href: '#/boleteria', texto: 'Boletería' });
   if (puede(u, 'informes')) enlaces.push({ id: 'informes', href: '#/informes', texto: 'Informes' });
+  if (puede(u, 'admin')) enlaces.push({ id: 'admin', href: '#/admin', texto: 'Administración' });
   document.getElementById('nav').innerHTML = enlaces
     .map((e) => `<a href="${e.href}" ${e.id === activo ? 'aria-current="page"' : ''}>${e.texto}</a>`)
     .join('');
@@ -111,6 +116,7 @@ function pintarCabecera(activo) {
       ${u.rol === 'cliente' || u.rol === 'admin' ? `<a href="#/mi-cuenta">${icono('ticket')} Mis entradas</a><a href="#/mi-cuenta/socio">${icono('id-card')} Socio y cuotas</a>` : ''}
       ${puede(u, 'boleteria') ? `<a href="#/boleteria">${icono('store')} Boletería</a>` : ''}
       ${puede(u, 'informes') ? `<a href="#/informes">${icono('chart-pie')} Informes</a>` : ''}
+      ${puede(u, 'admin') ? `<a href="#/admin">${icono('settings')} Administración</a><a href="#/programacion">${icono('calendar')} Programación de funciones</a>` : ''}
       ${puede(u, 'admin') ? `<button type="button" data-accion="restablecer">${icono('database')} Restablecer datos de ejemplo</button>` : ''}
       <button type="button" data-accion="salir">${icono('log-out')} Cerrar sesión</button>
     </div></div>`;
@@ -134,9 +140,27 @@ function pintarCabecera(activo) {
       peligro: true,
     });
     if (!ok) return;
-    await fetch('/api/restablecer', { method: 'POST' });
-    await cargar();
-    aviso('Datos restablecidos', 'Se regeneraron los archivos de la carpeta datos.', 'exito');
+    try {
+      let res;
+      try {
+        res = await fetch('/api/restablecer', { method: 'POST' });
+      } catch {
+        throw new Error('No se pudo conectar con el servidor.');
+      }
+      if (!res.ok) {
+        let detalle = '';
+        try {
+          const cuerpo = await res.json();
+          detalle = cuerpo.detalle || cuerpo.error || '';
+        } catch {}
+        throw new Error(`El servidor respondió ${res.status}${detalle ? `: ${detalle}` : ''}.`);
+      }
+      await cargar();
+    } catch (e) {
+      aviso('No se pudieron restablecer los datos', e.message, 'error', 8000);
+      return;
+    }
+    aviso('Datos restablecidos', 'Se regeneraron los archivos de datos de ejemplo.', 'exito');
     enrutar();
   });
 }
@@ -216,6 +240,15 @@ document.getElementById('btn-menu').addEventListener('click', (e) => {
 // ---------------------------------------------------------------------------
 
 async function vencerReservas() {
+  try {
+    await anularReservasVencidas();
+  } catch (e) {
+    // Un fallo al guardar no debe impedir el arranque ni cortar el temporizador
+    console.error('No se pudieron vencer las reservas pendientes', e);
+  }
+}
+
+async function anularReservasVencidas() {
   const vencidas = (db.ventas || []).filter(reservaVencida);
   if (!vencidas.length) return;
   for (const v of vencidas) {

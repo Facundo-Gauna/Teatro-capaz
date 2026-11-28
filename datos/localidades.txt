@@ -1,0 +1,11 @@
+# Teatro CaPaz S.A. — archivo de localidades
+# Campos: id | nombre | provinciaId | codigoPostal
+LO1|Villa Carlos Paz|PV1|5152
+LO2|Córdoba|PV1|5000
+LO3|Cosquín|PV1|5166
+LO4|Villa María|PV1|5900
+LO5|Rosario|PV3|2000
+LO6|Mar del Plata|PV2|7600
+LO7|Mendoza|PV4|5500
+LO8|Madrid|PV6|28001
+LO9|Montevideo|PV7|11000

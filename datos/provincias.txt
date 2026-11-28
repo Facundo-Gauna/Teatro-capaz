@@ -1,0 +1,9 @@
+# Teatro CaPaz S.A. — archivo de provincias
+# Campos: id | nombre | paisId
+PV1|Córdoba|PA1
+PV2|Buenos Aires|PA1
+PV3|Santa Fe|PA1
+PV4|Mendoza|PA1
+PV5|Ciudad Autónoma de Buenos Aires|PA1
+PV6|Comunidad de Madrid|PA2
+PV7|Montevideo|PA3

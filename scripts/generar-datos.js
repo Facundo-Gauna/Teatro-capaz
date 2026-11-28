@@ -1,5 +1,6 @@
 // Genera los archivos de datos de ejemplo del Teatro CaPaz S.A.
 // Uso: node scripts/generar-datos.js   (o el botón "Restablecer datos" del panel de administración)
+// Destino: carpeta indicada en generar(destino); si no se indica, la variable DATA_DIR o la carpeta datos/.
 // Los datos son ficticios. El generador es determinístico: siempre produce la misma temporada,
 // y calcula las cuotas de los socios hasta el mes actual.
 
@@ -7,7 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const ESQUEMAS = require('../esquemas');
 
-const DATOS = path.join(__dirname, '..', 'datos');
+const carpetaPorDefecto = () => process.env.DATA_DIR || path.join(__dirname, '..', 'datos');
 
 // ---------------------------------------------------------------------------
 // Utilidades
@@ -40,7 +41,7 @@ const codigo = (largo = 8) => {
   return s;
 };
 
-function escribir(tabla, registros) {
+function escribir(destino, tabla, registros) {
   const defs = ESQUEMAS[tabla].map((c) => c.split(':'));
   const enc = `# Teatro CaPaz S.A. — archivo de ${tabla}\n# Campos: ${defs.map((d) => d[0]).join(' | ')}\n`;
   const lineas = registros.map((r) =>
@@ -53,7 +54,7 @@ function escribir(tabla, registros) {
       })
       .join('|')
   );
-  fs.writeFileSync(path.join(DATOS, tabla + '.txt'), enc + lineas.join('\n') + '\n', 'utf8');
+  fs.writeFileSync(path.join(destino, tabla + '.txt'), enc + lineas.join('\n') + '\n', 'utf8');
 }
 
 // ---------------------------------------------------------------------------
@@ -156,6 +157,67 @@ const promociones = [
   { id: 'PR2', nombre: 'Preventa de Verano', tipo: 'porcentaje', valor: 15, vigenciaDesde: '2026-08-01', vigenciaHasta: '2026-11-30', condicion: 'funcion-desde:2027-01-01', estado: 'activa', descripcion: '15 % comprando antes del 1/12 para funciones de enero y febrero' },
 ];
 
+// RR.HH. y datos geográficos (alcances de soporte)
+const cargos = [
+  { id: 'CG1', denominacion: 'Gerente General', descripcion: 'Dirige el teatro y recibe los informes estratégicos' },
+  { id: 'CG2', denominacion: 'Encargado de Administración', descripcion: 'Administra salas, obras, programación y personal' },
+  { id: 'CG3', denominacion: 'Encargado de Informes', descripcion: 'Emite y analiza los informes de ventas, ocupación y socios' },
+  { id: 'CG4', denominacion: 'Boletero', descripcion: 'Vende entradas en boletería, cobra cuotas y atiende socios' },
+  { id: 'CG5', denominacion: 'Acomodador', descripcion: 'Controla el ingreso a sala y ubica al público' },
+  { id: 'CG6', denominacion: 'Técnico de Sala', descripcion: 'Luces, sonido y mantenimiento escénico' },
+];
+
+const empleados = [
+  { id: 'EM001', legajo: '1001', tipoDoc: 'DNI', nroDoc: '22100300', nombre: 'Horacio', apellido: 'Paz', cargoId: 'CG1', email: 'gerencia@teatrocapaz.com.ar', telefono: '3541 400001', fechaIngreso: '2010-03-01', estado: 'activo', domicilio: 'Av. San Martín 120, Villa María' },
+  { id: 'EM002', legajo: '1002', tipoDoc: 'DNI', nroDoc: '25000001', nombre: 'Alejandra', apellido: 'Villegas', cargoId: 'CG2', email: 'admin@gmail.com', telefono: '3541 400100', fechaIngreso: '2024-11-01', estado: 'activo', domicilio: 'Belgrano 455, Villa María' },
+  { id: 'EM003', legajo: '1003', tipoDoc: 'DNI', nroDoc: '29000003', nombre: 'Verónica', apellido: 'Paz', cargoId: 'CG3', email: 'encargado@gmail.com', telefono: '3541 400102', fechaIngreso: '2024-12-01', estado: 'activo', domicilio: 'Sarmiento 78, Villa María' },
+  { id: 'EM004', legajo: '1004', tipoDoc: 'DNI', nroDoc: '36000002', nombre: 'Rubén', apellido: 'Cabrera', cargoId: 'CG4', email: 'boletero@gmail.com', telefono: '3541 400101', fechaIngreso: '2025-01-10', estado: 'activo', domicilio: 'Rivadavia 1020, Villa María' },
+  { id: 'EM005', legajo: '1005', tipoDoc: 'DNI', nroDoc: '38200450', nombre: 'Milagros', apellido: 'Ledesma', cargoId: 'CG4', email: 'mledesma@teatrocapaz.com.ar', telefono: '3541 400103', fechaIngreso: '2025-06-02', estado: 'activo', domicilio: 'Mitre 300, Villa María' },
+  { id: 'EM006', legajo: '1006', tipoDoc: 'DNI', nroDoc: '40125780', nombre: 'Franco', apellido: 'Bustos', cargoId: 'CG5', email: 'fbustos@teatrocapaz.com.ar', telefono: '3541 400104', fechaIngreso: '2025-12-15', estado: 'activo', domicilio: 'Colón 912, Villa María' },
+  { id: 'EM007', legajo: '1007', tipoDoc: 'DNI', nroDoc: '41987310', nombre: 'Rocío', apellido: 'Peralta', cargoId: 'CG5', email: 'rperalta@teatrocapaz.com.ar', telefono: '3541 400105', fechaIngreso: '2025-12-15', estado: 'activo', domicilio: 'Urquiza 54, Villa María' },
+  { id: 'EM008', legajo: '1008', tipoDoc: 'DNI', nroDoc: '33450120', nombre: 'Hernán', apellido: 'Molina', cargoId: 'CG6', email: 'hmolina@teatrocapaz.com.ar', telefono: '3541 400106', fechaIngreso: '2019-04-08', estado: 'activo', domicilio: 'Moreno 233, Villa María' },
+  { id: 'EM009', legajo: '1009', tipoDoc: 'DNI', nroDoc: '31220870', nombre: 'Silvina', apellido: 'Ortiz', cargoId: 'CG4', email: 'sortiz@teatrocapaz.com.ar', telefono: '3541 400107', fechaIngreso: '2018-02-20', estado: 'inactivo', domicilio: 'Lavalle 610, Villa María' },
+];
+
+const paises = [
+  { id: 'PA1', nombre: 'Argentina' },
+  { id: 'PA2', nombre: 'España' },
+  { id: 'PA3', nombre: 'Uruguay' },
+  { id: 'PA4', nombre: 'Chile' },
+  { id: 'PA5', nombre: 'México' },
+];
+
+const provincias = [
+  { id: 'PV1', nombre: 'Córdoba', paisId: 'PA1' },
+  { id: 'PV2', nombre: 'Buenos Aires', paisId: 'PA1' },
+  { id: 'PV3', nombre: 'Santa Fe', paisId: 'PA1' },
+  { id: 'PV4', nombre: 'Mendoza', paisId: 'PA1' },
+  { id: 'PV5', nombre: 'Ciudad Autónoma de Buenos Aires', paisId: 'PA1' },
+  { id: 'PV6', nombre: 'Comunidad de Madrid', paisId: 'PA2' },
+  { id: 'PV7', nombre: 'Montevideo', paisId: 'PA3' },
+];
+
+const localidades = [
+  { id: 'LO1', nombre: 'Villa Carlos Paz', provinciaId: 'PV1', codigoPostal: '5152' },
+  { id: 'LO2', nombre: 'Córdoba', provinciaId: 'PV1', codigoPostal: '5000' },
+  { id: 'LO3', nombre: 'Cosquín', provinciaId: 'PV1', codigoPostal: '5166' },
+  { id: 'LO4', nombre: 'Villa María', provinciaId: 'PV1', codigoPostal: '5900' },
+  { id: 'LO5', nombre: 'Rosario', provinciaId: 'PV3', codigoPostal: '2000' },
+  { id: 'LO6', nombre: 'Mar del Plata', provinciaId: 'PV2', codigoPostal: '7600' },
+  { id: 'LO7', nombre: 'Mendoza', provinciaId: 'PV4', codigoPostal: '5500' },
+  { id: 'LO8', nombre: 'Madrid', provinciaId: 'PV6', codigoPostal: '28001' },
+  { id: 'LO9', nombre: 'Montevideo', provinciaId: 'PV7', codigoPostal: '11000' },
+];
+
+const TABLAS_SOPORTE = { cargos, empleados, paises, provincias, localidades };
+
+/** Escribe solo las tablas de RR.HH. y datos geográficos (no toca el resto de los archivos). */
+function generarSoporte(destino = carpetaPorDefecto()) {
+  if (!fs.existsSync(destino)) fs.mkdirSync(destino, { recursive: true });
+  for (const [t, regs] of Object.entries(TABLAS_SOPORTE)) escribir(destino, t, regs);
+  return Object.fromEntries(Object.entries(TABLAS_SOPORTE).map(([t, r]) => [t, r.length]));
+}
+
 // Base de precio por obra (Platea Preferencial). Algunas fechas de enero tienen precio de temporada alta.
 const BASE = { O1: 32000, O2: 28000, O3: 38000, O4: 16000, O5: 24000, O6: 36000, O7: 40000, O8: 42000 };
 
@@ -182,9 +244,9 @@ function sinTildes(s) {
   return s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 }
 
-function generar() {
+function generar(destino = carpetaPorDefecto()) {
   azar = rng(20261103);
-  if (!fs.existsSync(DATOS)) fs.mkdirSync(DATOS, { recursive: true });
+  if (!fs.existsSync(destino)) fs.mkdirSync(destino, { recursive: true });
   const hoy = new Date();
   const hoyIso = iso(hoy);
   const periodoActual = hoyIso.slice(0, 7);
@@ -290,7 +352,7 @@ function generar() {
 
   // Funciones y precios
   const funciones = funcionesDef.map(([obraId, salaId, f, hora], i) => ({
-    id: 'F' + pad(i + 1), obraId, salaId, fecha: f, hora, estado: f < hoyIso ? 'finalizada' : 'programada', imagen: '',
+    id: 'F' + pad(i + 1), obraId, salaId, fecha: f, hora, estado: f < hoyIso ? 'finalizada' : 'programada', imagen: '', motivo: '',
   }));
   const preciosFuncion = [];
   for (const fn of funciones) {
@@ -418,16 +480,17 @@ function generar() {
 
   const tablas = {
     configuracion, feriados: feriados.map(([f, d]) => ({ fecha: f, descripcion: d })), generos, obras, salas, tiposUbicacion,
-    sectores, promociones, funciones, preciosFuncion, usuarios, socios, cuotas, ventas, entradas, pagos,
+    sectores, promociones, funciones, preciosFuncion, usuarios, socios, cuotas, ventas, entradas, pagos, ...TABLAS_SOPORTE,
   };
-  for (const [t, regs] of Object.entries(tablas)) escribir(t, regs);
+  for (const [t, regs] of Object.entries(tablas)) escribir(destino, t, regs);
   return Object.fromEntries(Object.entries(tablas).map(([t, r]) => [t, r.length]));
 }
 
-module.exports = { generar };
+module.exports = { generar, generarSoporte };
 
 if (require.main === module) {
-  const resumen = generar();
-  console.log('Datos de ejemplo generados en /datos:');
+  const destino = carpetaPorDefecto();
+  const resumen = generar(destino);
+  console.log(`Datos de ejemplo generados en ${destino}:`);
   for (const [t, n] of Object.entries(resumen)) console.log(`  ${t.padEnd(16)} ${n} registros`);
 }

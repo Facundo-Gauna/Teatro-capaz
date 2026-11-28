@@ -1,0 +1,8 @@
+# Teatro CaPaz S.A. — archivo de cargos
+# Campos: id | denominacion | descripcion
+CG1|Gerente General|Dirige el teatro y recibe los informes estratégicos
+CG2|Encargado de Administración|Administra salas, obras, programación y personal
+CG3|Encargado de Informes|Emite y analiza los informes de ventas, ocupación y socios
+CG4|Boletero|Vende entradas en boletería, cobra cuotas y atiende socios
+CG5|Acomodador|Controla el ingreso a sala y ubica al público
+CG6|Técnico de Sala|Luces, sonido y mantenimiento escénico

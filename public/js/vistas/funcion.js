@@ -26,6 +26,8 @@ export function render(raiz, { params }) {
   const o = idx.obras.get(f.obraId);
   const g = idx.generos.get(o.generoId);
   const s = idx.salas.get(f.salaId);
+  // Solo las funciones programadas y futuras se venden; las canceladas se informan como tales
+  const cancelada = f.estado === 'cancelada';
   const finalizada = f.estado !== 'programada' || f.fecha < hoyIso();
   const otras = (db.funciones || [])
     .filter((x) => x.obraId === f.obraId && x.estado === 'programada' && x.fecha >= hoyIso())
@@ -62,11 +64,13 @@ export function render(raiz, { params }) {
 
     <section class="seccion" style="padding-top:var(--e-8)" aria-labelledby="t-ubic">
       <div class="seccion__cab" style="margin-bottom:var(--e-3)">
-        <div><h2 class="titulo-seccion" id="t-ubic">${finalizada ? 'Función finalizada' : 'Elegí tus ubicaciones'}</h2>
+        <div><h2 class="titulo-seccion" id="t-ubic">${cancelada ? 'Función cancelada' : finalizada ? 'Función finalizada' : 'Elegí tus ubicaciones'}</h2>
         <p class="bajada" id="disp-texto"></p></div>
       </div>
       ${finalizada
-        ? nota('Esta función ya se realizó. Elegí otra fecha de la cartelera.', 'info')
+        ? cancelada
+          ? nota(`Esta función fue cancelada${f.motivo ? ` (${esc(f.motivo)})` : ''} y no tiene entradas a la venta. Elegí otra fecha de la cartelera.`, 'alerta')
+          : nota('Esta función ya se realizó. Elegí otra fecha de la cartelera.', 'info')
         : `<div class="sala-compra">
         <div id="mapa"></div>
         <aside class="resumen-compra" aria-label="Resumen de la compra">
@@ -194,6 +198,7 @@ function pintarResumen() {
 function comprar() {
   const sel = [...selecciones.get(funcionActual.id)];
   if (!sel.length) return;
+  if (funcionActual.estado !== 'programada') return aviso('Función no disponible', 'La función fue cancelada o ya se realizó.', 'error');
   const u = usuarioActual();
   if (u && (u.rol === 'boletero' || u.rol === 'encargado')) return aviso('Cuenta de personal', 'Las compras online se hacen con una cuenta de cliente.', 'alerta');
   sessionStorage.setItem('capaz-carrito', JSON.stringify({ funcionId: funcionActual.id, codigos: sel }));
@@ -210,6 +215,10 @@ export function limpiarSeleccion(funcionId) {
 }
 
 export function alActualizar() {
+  // Si la función se canceló o reprogramó desde Administración, se vuelve a pintar la ficha
+  const f = funcionActual && idx.funciones.get(funcionActual.id);
+  if (raizActual?.isConnected && f && mapa && (f.estado !== 'programada' || f.fecha !== funcionActual.fecha || f.hora !== funcionActual.hora || f.salaId !== funcionActual.salaId))
+    return render(raizActual, { params: [f.id] });
   if (!raizActual?.isConnected || !mapa) return;
   mapa.redibujar();
   render.pintarSectores?.();

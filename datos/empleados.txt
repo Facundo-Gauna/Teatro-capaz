@@ -1,0 +1,11 @@
+# Teatro CaPaz S.A. — archivo de empleados
+# Campos: id | legajo | tipoDoc | nroDoc | nombre | apellido | cargoId | email | telefono | fechaIngreso | estado | domicilio
+EM001|1001|DNI|22100300|Horacio|Paz|CG1|gerencia@teatrocapaz.com.ar|3541 400001|2010-03-01|activo|Av. San Martín 120, Villa María
+EM002|1002|DNI|25000001|Alejandra|Villegas|CG2|admin@gmail.com|3541 400100|2024-11-01|activo|Belgrano 455, Villa María
+EM003|1003|DNI|29000003|Verónica|Paz|CG3|encargado@gmail.com|3541 400102|2024-12-01|activo|Sarmiento 78, Villa María
+EM004|1004|DNI|36000002|Rubén|Cabrera|CG4|boletero@gmail.com|3541 400101|2025-01-10|activo|Rivadavia 1020, Villa María
+EM005|1005|DNI|38200450|Milagros|Ledesma|CG4|mledesma@teatrocapaz.com.ar|3541 400103|2025-06-02|activo|Mitre 300, Villa María
+EM006|1006|DNI|40125780|Franco|Bustos|CG5|fbustos@teatrocapaz.com.ar|3541 400104|2025-12-15|activo|Colón 912, Villa María
+EM007|1007|DNI|41987310|Rocío|Peralta|CG5|rperalta@teatrocapaz.com.ar|3541 400105|2025-12-15|activo|Urquiza 54, Villa María
+EM008|1008|DNI|33450120|Hernán|Molina|CG6|hmolina@teatrocapaz.com.ar|3541 400106|2019-04-08|activo|Moreno 233, Villa María
+EM009|1009|DNI|31220870|Silvina|Ortiz|CG4|sortiz@teatrocapaz.com.ar|3541 400107|2018-02-20|inactivo|Lavalle 610, Villa María

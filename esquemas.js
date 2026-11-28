@@ -15,8 +15,15 @@ module.exports = {
   sectores: ['id', 'tipoUbicacionId', 'nombre', 'filaDesde:n', 'filaHasta:n', 'colDesde:n', 'colHasta:n', 'color'],
   promociones: ['id', 'nombre', 'tipo', 'valor:n', 'vigenciaDesde', 'vigenciaHasta', 'condicion', 'estado', 'descripcion'],
 
-  // Programación (funciones fijas en este prototipo)
-  funciones: ['id', 'obraId', 'salaId', 'fecha', 'hora', 'estado', 'imagen'],
+  // RR.HH. y datos geográficos (alcances de soporte)
+  cargos: ['id', 'denominacion', 'descripcion'],
+  empleados: ['id', 'legajo', 'tipoDoc', 'nroDoc', 'nombre', 'apellido', 'cargoId', 'email', 'telefono', 'fechaIngreso', 'estado', 'domicilio'],
+  paises: ['id', 'nombre'],
+  provincias: ['id', 'nombre', 'paisId'],
+  localidades: ['id', 'nombre', 'provinciaId', 'codigoPostal'],
+
+  // Programación de funciones (estado: programada | finalizada | cancelada; motivo de la cancelación)
+  funciones: ['id', 'obraId', 'salaId', 'fecha', 'hora', 'estado', 'imagen', 'motivo'],
   preciosFuncion: ['funcionId', 'sectorId', 'precio:n'],
 
   // Personas

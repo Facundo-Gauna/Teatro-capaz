@@ -1,0 +1,7 @@
+# Teatro CaPaz S.A. — archivo de paises
+# Campos: id | nombre
+PA1|Argentina
+PA2|España
+PA3|Uruguay
+PA4|Chile
+PA5|México

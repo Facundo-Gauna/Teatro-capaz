@@ -43,6 +43,10 @@ function resumen(raiz) {
   } catch {}
   const u = usuarioActual();
   const f = carrito && idx.funciones.get(carrito.funcionId);
+  if (f && f.estado !== 'programada') {
+    raiz.innerHTML = `<div class="panel-app"><div class="vacio">${icono('ticket')}<h3>La función ya no está disponible</h3><p>Fue cancelada o reprogramada. Elegí otra función.</p><a class="boton boton--oro" href="#/cartelera">Ir a la cartelera</a></div></div>`;
+    return;
+  }
   if (!f || !carrito.codigos?.length) {
     raiz.innerHTML = `<div class="panel-app"><div class="vacio">${icono('ticket')}<h3>No hay una compra en curso</h3><p>Elegí una función y tus ubicaciones para empezar.</p><a class="boton boton--oro" href="#/cartelera">Ir a la cartelera</a></div></div>`;
     return;
