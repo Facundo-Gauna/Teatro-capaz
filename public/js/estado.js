@@ -49,19 +49,47 @@ export function config(clave, porDefecto = 0) {
   return isNaN(Number(v)) ? v : Number(v);
 }
 
-// Guarda las tablas indicadas en sus archivos .txt
+// Guarda las tablas indicadas en sus archivos .txt.
+// Si el guardado falla, el estado en memoria se vuelve a leer del servidor para
+// que no queden registros "fantasma" y se relanza el error para mostrarlo.
 export async function guardar(tablas, motivo = '') {
   indexar();
   const cuerpo = { origen: ORIGEN, motivo, tablas: {} };
   for (const t of tablas) cuerpo.tablas[t] = db[t];
-  const res = await fetch('/api/guardar', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(cuerpo),
-  });
-  if (!res.ok) throw new Error('No se pudo guardar en los archivos');
+  try {
+    let res;
+    try {
+      res = await fetch('/api/guardar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(cuerpo),
+      });
+    } catch {
+      throw new Error('No se pudo conectar con el servidor para guardar los cambios');
+    }
+    if (!res.ok) {
+      let detalle = '';
+      try {
+        detalle = (await res.json()).error || '';
+      } catch {}
+      throw new Error('No se pudo guardar en los archivos' + (detalle ? `: ${detalle}` : ''));
+    }
+  } catch (e) {
+    await resincronizar();
+    throw e;
+  }
   notificar({ tablas, motivo, propio: true });
   return true;
+}
+
+// Descarta los cambios locales no guardados volviendo a leer los datos del servidor
+async function resincronizar() {
+  try {
+    await cargar();
+    notificar({ tipo: 'cambio', tablas: Object.keys(db), motivo: 'resincronizar', propio: false });
+  } catch (e) {
+    console.error('No se pudo resincronizar el estado con el servidor', e);
+  }
 }
 
 export function nuevoId(tabla, prefijo, largo = 5) {

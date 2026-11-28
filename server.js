@@ -9,8 +9,10 @@ const ESQUEMAS = require('./esquemas');
 
 const RAIZ = __dirname;
 const PUBLICO = path.join(RAIZ, 'public');
-const DATOS = path.join(RAIZ, 'datos');
+const DATOS_REPO = path.join(RAIZ, 'datos');
 cargarEnv();
+// Carpeta de datos configurable (en Railway/Render apunta al volumen persistente)
+const DATOS = path.resolve(process.env.DATA_DIR || DATOS_REPO);
 const PUERTO = Number(process.env.PORT) || 3000;
 
 // ---------------------------------------------------------------------------
@@ -148,20 +150,41 @@ function json(res, codigo, datos) {
   res.end(JSON.stringify(datos));
 }
 
+class ErrorPedido extends Error {
+  constructor(codigo, mensaje) {
+    super(mensaje);
+    this.codigo = codigo;
+  }
+}
+
 function leerCuerpo(req) {
   return new Promise((resolver, rechazar) => {
     let cuerpo = '';
+    let terminado = false;
+    const fallar = (e) => {
+      if (terminado) return;
+      terminado = true;
+      rechazar(e);
+    };
     req.on('data', (c) => {
+      if (terminado) return;
       cuerpo += c;
-      if (cuerpo.length > 25e6) req.destroy();
-    });
-    req.on('end', () => {
-      try {
-        resolver(cuerpo ? JSON.parse(cuerpo) : {});
-      } catch (e) {
-        rechazar(e);
+      if (cuerpo.length > 25e6) {
+        fallar(new ErrorPedido(413, 'El cuerpo del pedido es demasiado grande'));
+        req.destroy();
       }
     });
+    req.on('end', () => {
+      if (terminado) return;
+      terminado = true;
+      try {
+        resolver(cuerpo ? JSON.parse(cuerpo) : {});
+      } catch {
+        rechazar(new ErrorPedido(400, 'El cuerpo del pedido no es JSON válido'));
+      }
+    });
+    req.on('error', (e) => fallar(new ErrorPedido(400, 'Error al recibir el pedido: ' + e.message)));
+    req.on('aborted', () => fallar(new ErrorPedido(400, 'El pedido fue cancelado por el cliente')));
   });
 }
 
@@ -192,12 +215,22 @@ function servirArchivo(req, res) {
 const servidor = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   try {
+    if (url.pathname === '/api/salud' && req.method === 'GET') {
+      return json(res, 200, { ok: true });
+    }
+
     if (url.pathname === '/api/datos' && req.method === 'GET') {
       return json(res, 200, { datos: leerTodo(), email: emailReal() ? 'real' : 'simulado' });
     }
 
     if (url.pathname === '/api/guardar' && req.method === 'POST') {
       const { tablas = {}, origen = '', motivo = '' } = await leerCuerpo(req);
+      if (!tablas || typeof tablas !== 'object' || Array.isArray(tablas)) {
+        return json(res, 400, { error: 'Formato inválido: se esperaba un objeto "tablas"' });
+      }
+      for (const t of Object.keys(tablas).filter((t) => ESQUEMAS[t])) {
+        if (!Array.isArray(tablas[t])) return json(res, 400, { error: `Formato inválido: la tabla "${t}" debe ser una lista` });
+      }
       const nombres = Object.keys(tablas).filter((t) => ESQUEMAS[t]);
       for (const t of nombres) escribirTabla(t, tablas[t]);
       avisar({ tipo: 'cambio', tablas: nombres, origen, motivo, momento: Date.now() });
@@ -232,7 +265,7 @@ const servidor = http.createServer(async (req, res) => {
 
     if (url.pathname === '/api/restablecer' && req.method === 'POST') {
       delete require.cache[require.resolve('./scripts/generar-datos')];
-      require('./scripts/generar-datos').generar();
+      require('./scripts/generar-datos').generar(DATOS);
       avisar({ tipo: 'cambio', tablas: Object.keys(ESQUEMAS), origen: 'servidor', motivo: 'restablecer', momento: Date.now() });
       return json(res, 200, { ok: true });
     }
@@ -240,8 +273,13 @@ const servidor = http.createServer(async (req, res) => {
     if (url.pathname.startsWith('/api/')) return json(res, 404, { error: 'Ruta inexistente' });
     servirArchivo(req, res);
   } catch (e) {
+    if (res.headersSent) {
+      console.error(e);
+      return res.end();
+    }
+    if (e instanceof ErrorPedido) return json(res, e.codigo, { error: e.message });
     console.error(e);
-    json(res, 500, { error: 'Error interno', detalle: e.message });
+    json(res, 500, { error: 'Error interno del servidor', detalle: e.message });
   }
 });
 
@@ -254,16 +292,33 @@ function cargarEnv() {
   }
 }
 
-// Si no existen los archivos de datos, se generan los datos de ejemplo
-if (!fs.existsSync(path.join(DATOS, 'funciones.txt'))) {
-  console.log('  Generando datos de ejemplo…');
-  require('./scripts/generar-datos').generar();
+// Si la carpeta de datos está vacía se siembra: copiando los .txt del repositorio
+// (cuando DATA_DIR es otra carpeta, p. ej. un volumen) o generando datos de ejemplo.
+function sembrarDatos() {
+  fs.mkdirSync(DATOS, { recursive: true });
+  if (fs.existsSync(path.join(DATOS, 'funciones.txt'))) return;
+  const txtRepo =
+    DATOS !== DATOS_REPO && fs.existsSync(DATOS_REPO)
+      ? fs.readdirSync(DATOS_REPO).filter((f) => f.endsWith('.txt'))
+      : [];
+  if (txtRepo.length) {
+    console.log(`  Copiando datos iniciales del repositorio a ${DATOS}…`);
+    for (const f of txtRepo) {
+      const destino = path.join(DATOS, f);
+      if (!fs.existsSync(destino)) fs.copyFileSync(path.join(DATOS_REPO, f), destino);
+    }
+    return;
+  }
+  console.log(`  Generando datos de ejemplo en ${DATOS}…`);
+  require('./scripts/generar-datos').generar(DATOS);
 }
+sembrarDatos();
 
 servidor.listen(PUERTO, () => {
   console.log('');
   console.log('  Teatro CaPaz S.A. — prototipo del Sistema de Información');
   console.log(`  Abrí el navegador en  http://localhost:${PUERTO}`);
+  console.log(`  Datos: ${DATOS}`);
   console.log(`  Email: ${emailReal() ? 'envío real con Gmail' : 'simulado (ver README para activarlo)'}`);
   console.log('  Desarrollado por Punto y Hacha — Ctrl+C para detener');
   console.log('');

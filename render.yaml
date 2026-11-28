@@ -1,0 +1,22 @@
+# Alternativa a Railway: despliegue en Render (Blueprint).
+# IMPORTANTE: los discos persistentes de Render requieren un plan pago.
+# En el plan gratuito, quitá el bloque "disk" y la variable DATA_DIR:
+# la app funciona igual, pero los datos son efímeros (se pierden en cada
+# reinicio o redespliegue y se vuelven a copiar desde datos/ del repositorio).
+services:
+  - type: web
+    name: teatro-capaz
+    runtime: node
+    plan: starter
+    buildCommand: npm install --omit=dev
+    startCommand: node server.js
+    healthCheckPath: /api/salud
+    envVars:
+      - key: DATA_DIR
+        value: /var/data
+      - key: NODE_VERSION
+        value: "20"
+    disk:
+      name: datos-teatro
+      mountPath: /var/data
+      sizeGB: 1
