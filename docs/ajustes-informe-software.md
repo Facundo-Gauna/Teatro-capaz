@@ -49,7 +49,7 @@ Actualizar la tabla de salidas: agregar Constancia de asociación (socio, operat
 Cargo por servicio online del 10 % (costo de pasarela y envío; configurable en 0). Cancelación de entradas con reintegro: 100 % con 15 días o más, 50 % con 7 a 14, nada con menos; el cargo no se devuelve. Reprogramación de entradas: una vez, misma obra y precio, hasta 48 h antes.
 
 ### A8. Despliegue, anexos y video
-- Mencionar el prototipo publicado en **Railway** (volumen persistente) con su URL (la de "Generate Domain") y los usuarios de prueba del README.
+- Mencionar el prototipo publicado en **Railway** (volumen persistente) con su URL: **https://teatro-capaz-production.up.railway.app/** y los usuarios de prueba del README.
 - Anexo de capturas, cada una con su objetivo: inicio, cartelera, mapa de la función, resumen y pasarela (rechazo y aprobación), tickets PDF con QR, Mi cuenta (cancelar/reprogramar), boletería paso a paso, socio con deuda, alta de socio (cuatro pasos, "Persona ya registrada" y constancia), cobro de cuotas y recibo, control de ingreso, Administrar Salas y Obras, Programación de funciones y cada informe con su PDF.
 - **Guion del video (10 min)**: 0:00 presentación de integrantes y objetivo del SI · 0:45 venta online con socio (rechazo y luego aprobación, tickets) · 2:45 venta presencial con DNI 28444555 (deuda, sin descuento) y control de ingreso · 4:30 Administrar Salas: inhabilitar la sala con motivo y ver que Programación no la ofrece · 6:00 los tres informes con su periodicidad y exportación a PDF · 9:15 cierre. Hablar sin leer.
 

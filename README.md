@@ -5,6 +5,8 @@ Desarrollado por **Punto y Hacha** — *“Tenemos el truco para elevar tu empre
 
 Prototipo funcional que muestra cómo el Sistema de Información da soporte a los procesos del teatro: la **venta de entradas** (online y en boletería), la **programación de funciones** y la **asociación de socios** (con el cobro de cuotas), más la administración de los datos de soporte y los informes para la Gerencia. Los datos se guardan en **archivos de texto** (sin base de datos).
 
+**Demo en línea**: [https://teatro-capaz-production.up.railway.app/](https://teatro-capaz-production.up.railway.app/) (Railway, con volumen persistente)
+
 **Objetivo del SI**: brindar información sobre los procesos de Venta de Entradas, Programación de Funciones y Asociación de Socios para el nivel operativo, táctico y estratégico del Teatro CaPaz S.A.
 
 ---
@@ -58,7 +60,7 @@ El servidor escribe los archivos de datos en disco, así que necesita un hosting
    - `DATA_DIR` = `/data` (obligatoria: es donde se guardan los datos).
    - Opcional, para correos reales: `GMAIL_USER` y `GMAIL_APP_PASSWORD` (contraseña de aplicación de Google).
 6. No hace falta configurar nada más: Railway lee `railway.json` (arranca con `node server.js` y controla la salud en `/api/salud`) e inyecta la variable `PORT`, que el servidor ya usa.
-7. **Settings** → **Networking** → **Generate Domain**. Esa es la URL pública del prototipo (anotala para el informe).
+7. **Settings** → **Networking** → **Generate Domain**. Esa es la URL pública del prototipo; la actual es **https://teatro-capaz-production.up.railway.app/**.
 8. En el primer arranque el volumen está vacío: el servidor **copia los archivos de `datos/` del repositorio** a `/data`. Desde ahí, cada venta, alta o cambio queda guardado en el volumen y sobrevive a reinicios y nuevos despliegues.
 
 **Restablecer los datos**: ingresá como `admin@gmail.com` → menú del usuario → **Restablecer datos de ejemplo**. Se regeneran los datos de ejemplo dentro del volumen. Actualizar el repositorio *no* pisa los datos del volumen.
