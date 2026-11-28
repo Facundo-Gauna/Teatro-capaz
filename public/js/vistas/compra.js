@@ -1,15 +1,18 @@
 // Venta online: resumen → plataforma externa de pagos (simulada) → confirmación con tickets PDF.
 // También se usa para el pago online de cuotas de socio y la asociación.
 import { db, idx, config, usuarioActual } from '../estado.js';
-import { calcularImporte, estadoSocio, socioDeUsuario, ocupadas, describirUbicacion, reservaVencida, aFecha, hoyIso } from '../reglas.js';
+import { calcularImporte, estadoSocio, socioDeUsuario, ocupadas, describirUbicacion, hoyIso } from '../reglas.js';
 import { icono, esc, pesos, fechaLarga, nota, aviso, setCargando, esperar, marcoImagen, periodoTexto, confirmar } from '../ui.js';
-import { registrarVenta, resultadoPagoVenta, anularVentaPendiente, marcarEmailEnviado, pagarCuotas, altaSocio, registrarPagoSinGuardar } from '../operaciones.js';
-import { pdfTickets, pdfRecibo, enviarPorCorreo, descargar } from '../pdf.js';
+import { registrarVenta, ubicacionesTomadas, marcarEmailEnviado, pagarCuotas, altaSocio, registrarPagoSinGuardar, PERSONA_YA_SOCIO, NUEVO_SOCIO_REGISTRADO } from '../operaciones.js';
+import { pdfTickets, pdfRecibo, pdfConstanciaAsociacion, enviarPorCorreo, descargar } from '../pdf.js';
 import { ir } from '../app.js';
 import { limpiarSeleccion } from './funcion.js';
 import { guardar } from '../estado.js';
 
 let reloj = null;
+// Compra online en curso: se conserva en memoria del navegador durante el paso de pago.
+// No se registra ninguna venta hasta que la plataforma externa aprueba el pago.
+let ordenVenta = null;
 
 export function render(raiz, ctx) {
   clearInterval(reloj);
@@ -94,7 +97,7 @@ function resumen(raiz) {
         ${est?.estado === 'deuda' ? nota(`Con tus ${est.vencidas.length} cuotas vencidas no corresponde el descuento de socio. <a href="#/mi-cuenta/socio">Podés regularizarlas</a> y volver.`, 'alerta') : ''}
         <label class="check"><input type="checkbox" id="acepto"> Leí y acepto las condiciones de cancelación y reprogramación.</label>
         <button class="boton boton--oro boton--grande boton--bloque" id="pagar" type="button" ${codigos.length ? '' : 'disabled'}>${icono('lock')} Ir a pagar ${pesos(calc.total)}</button>
-        <p class="pequeno texto-3">Te derivamos a la plataforma externa de pagos. Reservamos tus ubicaciones por ${config('minutosReserva', 10)} minutos.</p>
+        <p class="pequeno texto-3">Te derivamos a la plataforma externa de pagos. La venta se registra solo cuando el pago es aprobado; si mientras tanto otra persona compra alguna de tus ubicaciones, te avisamos y no se registra nada.</p>
       </aside>
     </div>
   </div>`;
@@ -104,20 +107,16 @@ function resumen(raiz) {
       aviso('Falta aceptar las condiciones', 'Marcá la casilla para continuar.', 'alerta');
       return raiz.querySelector('#acepto').focus();
     }
-    setCargando(e.currentTarget, true, 'Registrando la operación…');
-    try {
-      const venta = await registrarVenta({
-        canal: 'online', funcion: f, codigos, socio,
-        cliente: { usuarioId: u.id, tipoDoc: u.tipoDoc, nroDoc: u.nroDoc, nombre: `${u.nombre} ${u.apellido}`, email: u.email },
-        calc, estado: 'pendiente',
-      });
-      sessionStorage.removeItem('capaz-carrito');
-      limpiarSeleccion(f.id);
-      ir(`/pago/venta/${venta.id}`);
-    } catch (err) {
-      aviso('No se pudo registrar la venta', err.tomadas ? 'Otra persona compró esas ubicaciones recién.' : err.message, 'error');
-      resumen(raiz);
+    // Se vuelve a verificar la disponibilidad antes de derivar al pago (sin registrar nada)
+    if (ubicacionesTomadas(f.id, codigos).length) {
+      aviso('Algunas ubicaciones ya no están disponibles', 'Otra persona compró esas ubicaciones recién.', 'error');
+      return resumen(raiz);
     }
+    ordenVenta = {
+      id: 'OV' + Date.now().toString(36).toUpperCase(), funcionId: f.id, codigos, calc, socioId: socio?.id || '', usuarioId: u.id,
+      cliente: { usuarioId: u.id, tipoDoc: u.tipoDoc, nroDoc: u.nroDoc, nombre: `${u.nombre} ${u.apellido}`, email: u.email },
+    };
+    ir(`/pago/venta/${ordenVenta.id}`);
   });
 }
 
@@ -136,22 +135,21 @@ function ordenCuota(id) {
 
 function pasarela(raiz, tipo, id) {
   const u = usuarioActual();
-  let importe, concepto, detalle, venta, orden, limite;
+  let importe, concepto, detalle, venta, orden;
   if (tipo === 'venta') {
-    venta = idx.ventas.get(id);
-    if (!venta || venta.usuarioId !== u.id) return sinOrden(raiz);
-    if (venta.estado === 'confirmada') return ir(`/compra-ok/${venta.id}`);
-    if (venta.estado !== 'pendiente' || reservaVencida(venta)) return reservaCaida(raiz, venta);
+    if (ordenVenta?.ventaId) return ir(`/compra-ok/${ordenVenta.ventaId}`);
+    if (!ordenVenta || ordenVenta.id !== id || ordenVenta.usuarioId !== u.id) return sinOrden(raiz);
+    venta = ordenVenta;
     const f = idx.funciones.get(venta.funcionId);
-    importe = venta.total;
-    concepto = `${venta.cantidad} ${venta.cantidad === 1 ? 'entrada' : 'entradas'} · ${idx.obras.get(f.obraId).nombre}`;
+    const n = venta.codigos.length;
+    importe = venta.calc.total;
+    concepto = `${n} ${n === 1 ? 'entrada' : 'entradas'} · ${idx.obras.get(f.obraId).nombre}`;
     detalle = `${fechaLarga(f.fecha)} · ${f.hora} h`;
-    limite = aFecha(venta.fecha, venta.hora).getTime() + config('minutosReserva', 10) * 60000;
   } else {
     orden = ordenCuota(id);
     if (!orden) return sinOrden(raiz);
     importe = orden.importe;
-    concepto = orden.alta ? 'Alta de socio y primera cuota' : `Cuotas de socio (${orden.periodos.length})`;
+    concepto = orden.alta ? 'Asociación: primera cuota de socio' : `Cuotas de socio (${orden.periodos.length})`;
     detalle = orden.periodos.map(periodoTexto).join(', ');
   }
   const ref = 'ORD-' + id;
@@ -160,8 +158,7 @@ function pasarela(raiz, tipo, id) {
   <div class="pasarela-fondo">
     <p class="pasarela-aviso">${icono('external-link')} Estás en la plataforma externa de pagos. <b>Simulación:</b> no se procesa dinero real.</p>
     <div class="pasarela">
-      <div class="pasarela__cab"><span class="pasarela__logo">${icono('shield-check')} PagoSeguro</span>
-        ${limite ? `<span class="pasarela__reloj" id="reloj" role="timer">${icono('hourglass')} <span></span></span>` : ''}</div>
+      <div class="pasarela__cab"><span class="pasarela__logo">${icono('shield-check')} PagoSeguro</span></div>
       <div class="pasarela__cuerpo">
         <div class="pasarela__resumen">
           <span class="texto-3">Pagás a</span><strong>Teatro CaPaz S.A.</strong>
@@ -178,28 +175,15 @@ function pasarela(raiz, tipo, id) {
     </div>
   </div>`;
 
-  if (limite) {
-    const span = raiz.querySelector('#reloj span');
-    const tic = () => {
-      const r = Math.max(0, limite - Date.now());
-      span.textContent = `Reserva: ${String(Math.floor(r / 60000)).padStart(2, '0')}:${String(Math.floor((r % 60000) / 1000)).padStart(2, '0')}`;
-      if (r <= 0) {
-        clearInterval(reloj);
-        anularVentaPendiente(venta, 'vencida').then(() => reservaCaida(raiz, venta));
-      }
-    };
-    tic();
-    reloj = setInterval(tic, 1000);
-  }
-
   raiz.querySelector('#cancelar').addEventListener('click', async () => {
     if (venta) {
-      const ok = await confirmar({ titulo: 'Cancelar el pago', texto: '<p>Se liberan las ubicaciones reservadas y la compra queda anulada.</p>', aceptar: 'Cancelar compra', peligro: true });
+      const ok = await confirmar({ titulo: 'Cancelar el pago', texto: '<p>No se registra ninguna venta. Podés volver a elegir tus ubicaciones.</p>', aceptar: 'Cancelar compra', peligro: true });
       if (!ok) return;
-      await anularVentaPendiente(venta, 'rechazada');
-      aviso('Compra cancelada', 'Las ubicaciones volvieron a estar disponibles.', 'info');
+      ordenVenta = null;
+      aviso('Compra cancelada', 'No se registró ninguna venta.', 'info');
       return ir(`/funcion/${venta.funcionId}`);
     }
+    if (orden?.alta) aviso('Asociación cancelada', 'No se registró ningún dato.', 'info');
     ir('/mi-cuenta/socio');
   });
 
@@ -287,37 +271,63 @@ async function procesar(raiz, ctx, { aprobado, medio, motivo }) {
   m.innerHTML = `<div class="pasarela__estado" role="status"><span class="spinner grande" style="width:48px;height:48px;border-width:4px;color:#1f3b73"></span>
     <b>Procesando el pago…</b><span class="texto-3 pequeno">No cierres esta ventana.</span></div>`;
   await esperar(1600);
+  let destino = ctx.id;
   if (ctx.tipo === 'venta') {
-    if (ctx.venta.estado !== 'pendiente') return reservaCaida(raiz, ctx.venta);
-    await resultadoPagoVenta(ctx.venta, { aprobado, medio });
-    if (!aprobado) return pintarMedios(raiz, ctx, 'tarjeta', `${motivo} Podés intentar con otro medio; tus ubicaciones siguen reservadas.`);
+    const o = ctx.venta;
+    if (o.ventaId) return ir(`/compra-ok/${o.ventaId}`);
+    // Pago rechazado: no se registra nada (ni venta, ni entradas, ni pago)
+    if (!aprobado) return pintarMedios(raiz, ctx, 'tarjeta', `${motivo} No se registró ninguna venta; podés intentar con otro medio.`);
+    // Pago aprobado: se vuelve a verificar la disponibilidad y se registra venta + entradas + pago
+    const f = idx.funciones.get(o.funcionId);
+    try {
+      const venta = await registrarVenta({
+        canal: 'online', funcion: f, codigos: o.codigos, socio: o.socioId ? idx.socios.get(o.socioId) : null, cliente: o.cliente, calc: o.calc,
+        pago: { plataforma: 'PagoSeguro (externa)', medio },
+      });
+      o.ventaId = venta.id;
+      destino = venta.id;
+      sessionStorage.removeItem('capaz-carrito');
+      limpiarSeleccion(f.id);
+    } catch (err) {
+      ordenVenta = null;
+      return ubicacionesPerdidas(raiz, o, err);
+    }
   } else {
+    const o = ctx.orden;
     if (!aprobado) {
+      // En la asociación, un pago rechazado no registra nada.
+      if (o.alta) return pintarMedios(raiz, ctx, 'tarjeta', `${motivo} Pago rechazado: no se registró la asociación. Probá con otro medio de pago.`);
       registrarPagoSinGuardar({ tipo: 'cuota', origenId: ctx.id, plataforma: 'PagoSeguro (externa)', medio, importe: ctx.importe, estado: 'rechazado' });
       await guardar(['pagos'], 'pago de cuota rechazado');
       return pintarMedios(raiz, ctx, 'tarjeta', `${motivo} Probá con otro medio de pago.`);
     }
-    const o = ctx.orden;
     let res;
-    if (o.alta) res = await altaSocio(o.alta, { canal: 'online', registradoPor: ctx.usuario.id, medio });
-    else res = await pagarCuotas(idx.socios.get(o.socioId), o.periodos, { canal: 'online', registradoPor: ctx.usuario.id, medio });
-    o.resultado = { socioId: res.socio?.id || o.socioId, cuotas: res.cuotas.map((c) => c.id) };
+    try {
+      if (o.alta) res = await altaSocio(o.alta, { canal: 'online', registradoPor: ctx.usuario.id, medio });
+      else res = await pagarCuotas(idx.socios.get(o.socioId), o.periodos, { canal: 'online', registradoPor: ctx.usuario.id, medio });
+    } catch (err) {
+      const ya = err.message === PERSONA_YA_SOCIO;
+      raiz.querySelector('#medios').innerHTML = nota(ya ? 'El documento ya corresponde a un socio activo. No se registró ningún cobro.' : `${esc(err.message)}. No se registró la operación.`, 'error', ya ? PERSONA_YA_SOCIO : 'No se pudo registrar');
+      return;
+    }
+    o.resultado = { socioId: res.socio?.id || o.socioId, cuotas: res.cuotas.map((c) => c.id), reasociado: !!res.reasociado };
     sessionStorage.setItem('capaz-orden-' + ctx.id, JSON.stringify(o));
   }
   m.innerHTML = `<div class="pasarela__estado" role="status">${icono('circle-check', 'grande')}<b>Pago aprobado</b><span class="texto-3 pequeno">Volviendo al Teatro CaPaz…</span></div>`;
   m.querySelector('.ico').style.color = '#1f7a55';
   await esperar(1000);
-  ir(`/compra-ok/${ctx.tipo === 'venta' ? ctx.venta.id : ctx.id}`);
+  ir(`/compra-ok/${destino}`);
 }
 
 function sinOrden(raiz) {
   raiz.innerHTML = `<div class="panel-app"><div class="vacio">${icono('circle-alert')}<h3>No encontramos esa operación de pago</h3><a class="boton boton--oro" href="#/mi-cuenta">Ir a mi cuenta</a></div></div>`;
 }
-function reservaCaida(raiz, venta) {
-  clearInterval(reloj);
-  raiz.innerHTML = `<div class="panel-app"><div class="vacio">${icono('hourglass')}<h3>La reserva ya no está activa</h3>
-    <p>${venta.estado === 'vencida' ? `Pasaron más de ${config('minutosReserva', 10)} minutos sin confirmar el pago.` : 'La compra fue cancelada.'} Las ubicaciones se liberaron.</p>
-    <a class="boton boton--oro" href="#/funcion/${venta.funcionId}">Elegir ubicaciones de nuevo</a></div></div>`;
+/** Pago aprobado pero las ubicaciones se vendieron antes: no se registra la venta */
+function ubicacionesPerdidas(raiz, orden, err) {
+  const lista = err.tomadas ? err.tomadas.map(describirUbicacion).join(', ') : '';
+  raiz.innerHTML = `<div class="panel-app"><div class="vacio">${icono('circle-alert')}<h3>No se registró la venta</h3>
+    <p>${err.tomadas ? `Mientras pagabas se vendieron: ${esc(lista)}.` : esc(err.message)} La plataforma externa revierte el cobro.</p>
+    <a class="boton boton--oro" href="#/funcion/${orden.funcionId}">Elegir ubicaciones de nuevo</a></div></div>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -419,11 +429,14 @@ async function confirmacionCuota(raiz, id) {
   raiz.innerHTML = `
   <section class="confirmacion" aria-live="polite">
     <div class="sello-ok">${icono('check')}</div>
-    <div class="pila-chica"><h1 class="titulo-pagina">${o.alta ? `¡Bienvenido/a, socio N° ${socio.nroSocio}!` : 'Cuotas registradas'}</h1>
+    <div class="pila-chica"><h1 class="titulo-pagina">${o.alta ? `${NUEVO_SOCIO_REGISTRADO}: socio N° ${socio.nroSocio}` : 'Cuotas registradas'}</h1>
     <p class="texto-2">${cuotas.map((c) => periodoTexto(c.periodo)).join(', ')} · ${pesos(cuotas.reduce((s, c) => s + c.importe, 0))}</p></div>
-    ${plantillaProgreso(['Pago confirmado por la plataforma externa', 'Pago de cuotas registrado', 'Estado de cuenta actualizado', 'Recibo de pago emitido (PDF)', `Envío a ${esc(socio.email || u.email)}`])}
+    ${plantillaProgreso(o.alta
+      ? ['Pago confirmado por la plataforma externa', 'Cobro registrado', `Número de socio generado: ${socio.nroSocio}`, 'Alta definitiva registrada · constancia de asociación emitida (PDF)', `Envío a ${esc(socio.email || u.email)}`]
+      : ['Pago confirmado por la plataforma externa', 'Pago de cuotas registrado', 'Estado de cuenta actualizado', 'Recibo de pago emitido (PDF)', `Envío a ${esc(socio.email || u.email)}`])}
     <div class="fila" style="justify-content:center" id="acciones" hidden>
-      <button class="boton boton--oro boton--grande" id="descargar" type="button">${icono('download')} Descargar recibo</button>
+      ${o.alta ? `<button class="boton boton--oro boton--grande" id="constancia" type="button">${icono('download')} Constancia de asociación</button>` : ''}
+      <button class="boton ${o.alta ? 'boton--contorno' : 'boton--oro'} boton--grande" id="descargar" type="button">${icono('download')} Descargar recibo</button>
       <a class="boton boton--contorno boton--grande" href="#/mi-cuenta/socio">${icono('id-card')} Ver mi estado de cuenta</a>
     </div>
     <p class="pequeno texto-3" id="nota-mail"></p>
@@ -431,27 +444,38 @@ async function confirmacionCuota(raiz, id) {
   const rapido = !!o.enviado;
   for (let i = 0; i < 3; i++) {
     await avanzar(raiz, i, rapido);
-    listo(raiz, i, i === 2 ? `Estado de cuenta: ${est.alDia ? 'al día — 30 % de descuento habilitado' : 'con cuotas pendientes'}` : '');
+    listo(raiz, i, i === 2 && !o.alta ? `Estado de cuenta: ${est.alDia ? 'al día — 30 % de descuento habilitado' : 'con cuotas pendientes'}` : '');
   }
   await avanzar(raiz, 3, rapido);
   const doc = await pdfRecibo(socio, cuotas, est.alDia ? 'Al día' : 'Con cuotas pendientes');
+  const constancia = o.alta ? await pdfConstanciaAsociacion(socio, { cuotas, canal: 'online', reasociado: !!o.resultado.reasociado }) : null;
   listo(raiz, 3);
   let res = { enviado: true };
   if (!o.enviado) {
-    res = await enviarPorCorreo({
-      para: socio.email || u.email,
-      asunto: `Recibo de pago de cuota N° ${cuotas[0].reciboNro} — Teatro CaPaz`,
-      html: `<p>Hola ${esc(socio.nombre)}:</p><p>Registramos el pago de ${cuotas.length} ${cuotas.length === 1 ? 'cuota' : 'cuotas'}. Adjuntamos el recibo.</p><p>Teatro CaPaz S.A.</p>`,
-      doc,
-      nombreArchivo: `recibo-capaz-${cuotas[0].reciboNro}.pdf`,
-    });
+    res = await enviarPorCorreo(o.alta
+      ? {
+          para: socio.email || u.email,
+          asunto: `Constancia de asociación — Socio N° ${socio.nroSocio} — Teatro CaPaz`,
+          html: `<p>Hola ${esc(socio.nombre)}:</p><p>${NUEVO_SOCIO_REGISTRADO}. Tu número de socio es <b>${socio.nroSocio}</b>. Adjuntamos la constancia de asociación.</p><p>Teatro CaPaz S.A.</p>`,
+          doc: constancia,
+          nombreArchivo: `constancia-socio-${socio.nroSocio}.pdf`,
+        }
+      : {
+          para: socio.email || u.email,
+          asunto: `Recibo de pago de cuota N° ${cuotas[0].reciboNro} — Teatro CaPaz`,
+          html: `<p>Hola ${esc(socio.nombre)}:</p><p>Registramos el pago de ${cuotas.length} ${cuotas.length === 1 ? 'cuota' : 'cuotas'}. Adjuntamos el recibo.</p><p>Teatro CaPaz S.A.</p>`,
+          doc,
+          nombreArchivo: `recibo-capaz-${cuotas[0].reciboNro}.pdf`,
+        });
     o.enviado = true;
     sessionStorage.setItem('capaz-orden-' + id, JSON.stringify(o));
   }
-  listo(raiz, 4, res.enviado ? `Recibo enviado a ${socio.email || u.email}` : 'No se pudo enviar el correo');
+  listo(raiz, 4, res.enviado ? `${o.alta ? 'Constancia' : 'Recibo'} enviado a ${socio.email || u.email}` : 'No se pudo enviar el correo');
   if (res.simulado) raiz.querySelector('#nota-mail').textContent = 'Modo demostración: el envío de correo está simulado.';
   raiz.querySelector('#acciones').hidden = false;
   raiz.querySelector('#descargar').addEventListener('click', () => descargar(doc, `recibo-capaz-${cuotas[0].reciboNro}.pdf`));
+  raiz.querySelector('#constancia')?.addEventListener('click', () => descargar(constancia, `constancia-socio-${socio.nroSocio}.pdf`));
+  if (o.alta && !rapido) aviso(NUEVO_SOCIO_REGISTRADO, `Socio N° ${socio.nroSocio}. Se emitió la constancia de asociación.`, 'exito', 6000);
 }
 
 /** Prepara una orden de pago de cuotas y deriva a la plataforma externa */

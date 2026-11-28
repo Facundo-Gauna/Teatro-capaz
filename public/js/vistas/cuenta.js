@@ -3,20 +3,23 @@
 import { db, idx, config, guardar, usuarioActual } from '../estado.js';
 import {
   estadoSocio, socioDeUsuario, opcionesReprogramacion, mejoresUbicaciones, describirUbicacion, ubicacionCorta,
-  hoyIso, fechaHoraFuncion, reservaVencida, ESTADO_VENTA, ESTADO_SOCIO, ESTADO_ENTRADA,
+  hoyIso, fechaHoraFuncion, edad, ESTADO_VENTA, ESTADO_SOCIO, ESTADO_ENTRADA,
 } from '../reglas.js';
 import { icono, esc, pesos, fechaMedia, fechaCorta, periodoTexto, etiqueta, nota, aviso, abrirModal, confirmar, setCargando, marcoImagen, errorCampo } from '../ui.js';
-import { calcularReintegro, cancelarVenta, reprogramarEntradas, bajaSocio } from '../operaciones.js';
+import { calcularReintegro, cancelarVenta, reprogramarEntradas, bajaSocio, verificarPersonaSocio, importeAlta, PERSONA_YA_SOCIO } from '../operaciones.js';
 import { pdfTickets, pdfRecibo, descargar } from '../pdf.js';
 import { crearMapa } from '../mapa.js';
 import { iniciarPagoCuotas } from './compra.js';
-import { ir } from '../app.js';
 
 let raizActual = null;
 let pestana = 'entradas';
+// Asociación online en curso: 1) documento y verificación → 2) datos → 3) importe y pago.
+// Nada se registra hasta que la plataforma externa aprueba el cobro.
+let asociacion = null;
 
 export function render(raiz, { params }) {
   raizActual = raiz;
+  asociacion = null;
   pestana = params[0] || 'entradas';
   if (!['entradas', 'socio', 'datos'].includes(pestana)) pestana = 'entradas';
   pintar();
@@ -68,12 +71,12 @@ function funcionDeVenta(v) {
 
 function pintarEntradas(c, u, ventas) {
   const ahora = Date.now();
-  const pendientes = ventas.filter((v) => v.estado === 'pendiente' && !reservaVencida(v));
+  // Las ventas online se registran solo con el pago aprobado: no hay compras "esperando pago".
   const proximas = ventas
     .filter((v) => v.estado === 'confirmada' && fechaHoraFuncion(funcionDeVenta(v)).getTime() > ahora)
     .sort((a, b) => fechaHoraFuncion(funcionDeVenta(a)) - fechaHoraFuncion(funcionDeVenta(b)));
   const historial = ventas
-    .filter((v) => !pendientes.includes(v) && !proximas.includes(v) && v.estado !== 'pendiente')
+    .filter((v) => !proximas.includes(v) && v.estado !== 'pendiente')
     .sort((a, b) => (b.fecha + b.hora).localeCompare(a.fecha + a.hora));
 
   if (!ventas.length) {
@@ -81,7 +84,6 @@ function pintarEntradas(c, u, ventas) {
     return;
   }
   c.innerHTML = `
-    ${pendientes.length ? `<h2 class="panel__titulo">Esperando pago</h2>${pendientes.map((v) => tarjetaVenta(v, 'pendiente')).join('')}<div class="mt-6"></div>` : ''}
     <h2 class="panel__titulo">Próximas funciones</h2>
     ${proximas.length ? proximas.map((v) => tarjetaVenta(v, 'proxima')).join('') : `<p class="texto-2">No tenés funciones próximas.</p>`}
     <h2 class="panel__titulo mt-6">Historial</h2>
@@ -98,7 +100,6 @@ function pintarEntradas(c, u, ventas) {
       descargar(doc, `entradas-capaz-venta-${v.nro}.pdf`);
       setCargando(b, false);
     }
-    if (acc === 'pagar') ir(`/pago/venta/${v.id}`);
     if (acc === 'cancelar') dialogoCancelar(v);
     if (acc === 'reprogramar') dialogoReprogramar(v);
   });
@@ -121,7 +122,6 @@ function tarjetaVenta(v, tipo) {
       <p class="pequeno texto-3" style="margin-top:6px">Venta N° ${v.nro} del ${fechaCorta(v.fecha)} · ${pesos(v.total)}${v.estado === 'cancelada' ? ` · Reintegro ${pesos(v.reintegro)}` : ''}</p>
     </div>
     <div class="compra-item__acciones">
-      ${tipo === 'pendiente' ? `<button class="boton boton--oro boton--chico" data-accion="pagar" data-venta="${v.id}">${icono('credit-card')} Continuar pago</button>` : ''}
       ${v.estado === 'confirmada' ? `<button class="boton boton--contorno boton--chico" data-accion="pdf" data-venta="${v.id}">${icono('download')} Entradas PDF</button>` : ''}
       ${tipo === 'proxima' ? `<button class="boton boton--fantasma boton--chico" data-accion="reprogramar" data-venta="${v.id}">${icono('calendar-sync')} Reprogramar</button>
         <button class="boton boton--peligro boton--chico" data-accion="cancelar" data-venta="${v.id}">${icono('ban')} Cancelar</button>` : ''}
@@ -215,35 +215,112 @@ function dialogoReprogramar(v) {
 // Socio y cuotas
 // ---------------------------------------------------------------------------
 
-function pintarSocio(c, u, socio) {
-  if (!socio || socio.estado === 'baja') {
-    const reasociar = socio?.estado === 'baja';
-    c.innerHTML = `
-      <div class="dos-columnas">
-        <div class="banda-socios" style="grid-template-columns:1fr">
-          <div><h2>${reasociar ? 'Volvé a ser socio' : 'Asociate al Teatro CaPaz'}</h2>
-          <p>${reasociar ? `Te diste de baja el ${fechaCorta(socio.fechaBaja)}.` : ''} Con tus cuotas al día tenés ${config('descuentoSocio', 30)} % de descuento en todas las entradas, online y en boletería.</p>
-          <ul><li>${icono('check')} Cuota mensual de ${pesos(config('cuotaMensual', 12000))}</li>
-          <li>${icono('check')} Vence el día ${config('diaVencimientoCuota', 10)} de cada mes (si es inhábil, el primer día hábil siguiente)</li>
-          <li>${icono('check')} Pagás en el teatro o desde esta cuenta</li></ul></div>
-        </div>
-        <div class="panel pila">
-          <h3 class="panel__titulo" style="margin:0">Confirmá tus datos</h3>
-          <dl class="lista-def"><dt>Nombre</dt><dd>${esc(u.nombre)} ${esc(u.apellido)}</dd><dt>Documento</dt><dd>${esc(u.tipoDoc)} ${esc(u.nroDoc)}</dd>
-          <dt>Teléfono</dt><dd>${esc(u.telefono)}</dd><dt>Correo</dt><dd>${esc(u.email)}</dd><dt>Nacimiento</dt><dd>${fechaCorta(u.fechaNac)}</dd></dl>
-          <p class="pequeno texto-3">Si algo no es correcto, cambialo en “Mis datos” antes de asociarte.</p>
-          <div class="linea-total linea-total--grande"><span>Primera cuota (${periodoTexto(hoyIso().slice(0, 7))})</span><span>${pesos(config('cuotaMensual', 12000))}</span></div>
-          <button class="boton boton--oro boton--grande boton--bloque" id="asociar" type="button">${icono('user-plus')} Asociarme y pagar</button>
-        </div>
-      </div>`;
-    c.querySelector('#asociar').addEventListener('click', () =>
-      iniciarPagoCuotas({
-        periodos: [hoyIso().slice(0, 7)],
-        alta: { tipoDoc: u.tipoDoc, nroDoc: u.nroDoc, nombre: u.nombre, apellido: u.apellido, telefono: u.telefono, email: u.email, fechaNac: u.fechaNac },
-      })
-    );
-    return;
+/** Asociación online en pasos: documento → verificación → datos → importe → pago externo */
+function pintarAsociacion(c, u, socio) {
+  const reasociar = socio?.estado === 'baja';
+  asociacion ||= { paso: 1, verif: null, datos: null };
+  const a = asociacion;
+  const pasosAlta = ['Documento', 'Datos', 'Importe y pago'];
+  let cuerpo = '';
+  if (a.paso === 1) {
+    const r = a.verif;
+    let resultado = '';
+    if (r?.resultado === 'socio')
+      resultado = nota(`El documento ${esc(r.doc)} corresponde al socio N° ${r.socio.nroSocio}. No se registra una nueva asociación.`, 'alerta', PERSONA_YA_SOCIO);
+    else if (r?.resultado === 'baja')
+      resultado = `${nota(`Fuiste socio N° ${r.socio.nroSocio} hasta el ${fechaCorta(r.socio.fechaBaja)}. Podés reactivar tu asociación conservando tu número.`, 'info', 'Socio dado de baja')}
+        <button class="boton boton--oro boton--bloque" id="a-seguir" type="button">${icono('user-plus')} Reactivar asociación</button>`;
+    else if (r?.resultado === 'nuevo')
+      resultado = `${nota('No sos socio todavía. Continuá con tus datos.', 'exito', 'Documento verificado')}
+        <button class="boton boton--oro boton--bloque" id="a-seguir" type="button">Solicitar datos ${icono('arrow-right')}</button>`;
+    cuerpo = `
+      <h3 class="panel__titulo" style="margin:0">Documento</h3>
+      <p class="pequeno texto-3">Primero verificamos si ya sos socio del teatro.</p>
+      <dl class="lista-def"><dt>Tipo</dt><dd>${esc(u.tipoDoc)}</dd><dt>Número</dt><dd>${esc(u.nroDoc)}</dd></dl>
+      ${r ? resultado : `<button class="boton boton--oro boton--bloque" id="a-verificar" type="button">${icono('search')} Verificar documento</button>`}`;
+  } else if (a.paso === 2) {
+    const d = a.datos || { nombre: u.nombre, apellido: u.apellido, telefono: u.telefono, email: u.email, fechaNac: u.fechaNac };
+    cuerpo = `
+      <h3 class="panel__titulo" style="margin:0">Tus datos</h3>
+      <form class="form" id="f-asoc" novalidate>
+        <div class="fila-campos">
+          <div class="campo"><label for="as-nombre">Nombre</label><input class="entrada" id="as-nombre" value="${esc(d.nombre)}"></div>
+          <div class="campo"><label for="as-apellido">Apellido</label><input class="entrada" id="as-apellido" value="${esc(d.apellido)}"></div></div>
+        <div class="fila-campos">
+          <div class="campo"><label for="as-tel">Teléfono</label><input class="entrada" id="as-tel" type="tel" value="${esc(d.telefono)}"></div>
+          <div class="campo"><label for="as-nac">Fecha de nacimiento</label><input class="entrada" id="as-nac" type="date" max="${hoyIso()}" value="${esc(d.fechaNac)}"></div></div>
+        <div class="campo"><label for="as-email">Correo</label><input class="entrada" id="as-email" type="email" value="${esc(d.email)}"></div>
+        <div class="fila fila--entre"><button class="boton boton--fantasma" type="button" id="a-atras">${icono('arrow-left')} Documento</button>
+        <button class="boton boton--oro" type="submit">Registrar datos y calcular importe ${icono('arrow-right')}</button></div>
+      </form>`;
+  } else {
+    const d = a.datos;
+    cuerpo = `
+      <h3 class="panel__titulo" style="margin:0">Importe de la asociación</h3>
+      <dl class="lista-def"><dt>Socio</dt><dd>${esc(d.nombre)} ${esc(d.apellido)}</dd><dt>Documento</dt><dd>${esc(u.tipoDoc)} ${esc(u.nroDoc)}</dd>
+      <dt>Teléfono</dt><dd>${esc(d.telefono)}</dd><dt>Correo</dt><dd>${esc(d.email)}</dd><dt>Nacimiento</dt><dd>${fechaCorta(d.fechaNac)}</dd></dl>
+      <div class="linea-total linea-total--grande"><span>Primera cuota (${periodoTexto(hoyIso().slice(0, 7))})</span><span>${pesos(importeAlta())}</span></div>
+      <p class="pequeno texto-3">El alta se registra solo si la plataforma externa aprueba el pago. Si el pago es rechazado no se registra nada.</p>
+      <div class="fila fila--entre"><button class="boton boton--fantasma" type="button" id="a-atras">${icono('arrow-left')} Datos</button>
+      <button class="boton boton--oro boton--grande" id="asociar" type="button">${icono('credit-card')} Pagar ${pesos(importeAlta())}</button></div>`;
   }
+  c.innerHTML = `
+    <div class="dos-columnas">
+      <div class="banda-socios" style="grid-template-columns:1fr">
+        <div><h2>${reasociar ? 'Volvé a ser socio' : 'Asociate al Teatro CaPaz'}</h2>
+        <p>${reasociar ? `Te diste de baja el ${fechaCorta(socio.fechaBaja)}.` : ''} Con tus cuotas al día tenés ${config('descuentoSocio', 30)} % de descuento en todas las entradas, online y en boletería.</p>
+        <ul><li>${icono('check')} Cuota mensual de ${pesos(config('cuotaMensual', 12000))}</li>
+        <li>${icono('check')} Vence el día ${config('diaVencimientoCuota', 10)} de cada mes (si es inhábil, el primer día hábil siguiente)</li>
+        <li>${icono('check')} Pagás en el teatro o desde esta cuenta</li></ul></div>
+      </div>
+      <div class="panel pila">
+        <ol class="pasos" style="margin-top:0">${pasosAlta.map((p, i) => `<li class="${i < a.paso - 1 ? 'hecho' : ''}" ${i === a.paso - 1 ? 'aria-current="step"' : ''}>${p}</li>`).join('')}</ol>
+        ${cuerpo}
+      </div>
+    </div>`;
+  const $ = (id) => c.querySelector('#' + id);
+  $('a-verificar')?.addEventListener('click', () => {
+    a.verif = verificarPersonaSocio(u.nroDoc);
+    pintarAsociacion(c, u, socio);
+  });
+  $('a-seguir')?.addEventListener('click', () => {
+    a.paso = 2;
+    pintarAsociacion(c, u, socio);
+  });
+  $('a-atras')?.addEventListener('click', () => {
+    a.paso -= 1;
+    if (a.paso === 1) a.verif = null;
+    pintarAsociacion(c, u, socio);
+  });
+  $('f-asoc')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    let primero = null;
+    for (const id of ['as-nombre', 'as-apellido', 'as-tel', 'as-nac', 'as-email']) {
+      errorCampo($(id), $(id).value.trim() ? '' : 'Dato obligatorio.');
+      if (!$(id).value.trim()) primero ||= $(id);
+    }
+    if ($('as-nac').value && edad($('as-nac').value) < 0) primero ||= $('as-nac');
+    if (primero) return primero.focus();
+    a.datos = {
+      nombre: $('as-nombre').value.trim(), apellido: $('as-apellido').value.trim(), telefono: $('as-tel').value.trim(),
+      email: $('as-email').value.trim(), fechaNac: $('as-nac').value,
+    };
+    a.paso = 3;
+    pintarAsociacion(c, u, socio);
+  });
+  $('asociar')?.addEventListener('click', () => {
+    // Se vuelve a verificar justo antes de cobrar
+    if (verificarPersonaSocio(u.nroDoc).resultado === 'socio') {
+      a.paso = 1;
+      a.verif = verificarPersonaSocio(u.nroDoc);
+      return pintarAsociacion(c, u, socio);
+    }
+    iniciarPagoCuotas({ periodos: [hoyIso().slice(0, 7)], alta: { tipoDoc: u.tipoDoc, nroDoc: u.nroDoc, ...a.datos } });
+  });
+}
+
+function pintarSocio(c, u, socio) {
+  if (!socio || socio.estado === 'baja') return pintarAsociacion(c, u, socio);
 
   const est = estadoSocio(socio);
   const recibos = new Map();

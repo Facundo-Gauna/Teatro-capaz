@@ -201,6 +201,71 @@ export async function pdfRecibo(socio, cuotas, estadoTexto) {
 }
 
 // ---------------------------------------------------------------------------
+// Constancia de asociación (alta de socio)
+// ---------------------------------------------------------------------------
+
+export async function pdfConstanciaAsociacion(socio, { cuotas = [], canal = 'presencial', reasociado = false } = {}) {
+  const { teatro } = await cargarLogos();
+  const doc = nuevoDoc({ format: 'a5' });
+  const W = 148;
+  doc.setFillColor(...VIOLETA);
+  doc.rect(0, 0, W, 34, 'F');
+  doc.setFillColor(255, 255, 255);
+  doc.roundedRect(10, 7, 21, 20, 2, 2, 'F');
+  doc.addImage(teatro, 'PNG', 11.5, 8.2, 18, 16.5);
+  doc.setFont('times', 'bold');
+  doc.setFontSize(17);
+  doc.setTextColor(255, 255, 255);
+  doc.text(limpio('Constancia de asociación'), 37, 17);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(239, 205, 131);
+  doc.text(limpio('Teatro CaPaz S.A.  ·  Departamento de Socios'), 37, 23.5);
+
+  // Número de socio destacado
+  doc.setFillColor(246, 239, 227);
+  doc.roundedRect(12, 42, W - 24, 24, 2, 2, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7);
+  doc.setTextColor(...GRIS);
+  doc.text(limpio('NÚMERO DE SOCIO'), W / 2, 49, { align: 'center' });
+  doc.setFont('times', 'bold');
+  doc.setFontSize(24);
+  doc.setTextColor(...VIOLETA);
+  doc.text(String(socio.nroSocio), W / 2, 61, { align: 'center' });
+
+  rotulo(doc, 'Socio', `${socio.nombre} ${socio.apellido}`, 12, 78, 11);
+  rotulo(doc, 'Documento', `${socio.tipoDoc} ${socio.nroDoc}`, 90, 78, 11);
+  rotulo(doc, 'Fecha de nacimiento', socio.fechaNac ? fechaCorta(socio.fechaNac) : '-', 12, 93, 10);
+  rotulo(doc, 'Teléfono', socio.telefono || '-', 90, 93, 10);
+  rotulo(doc, 'Correo', socio.email || '-', 12, 108, 10);
+  rotulo(doc, 'Fecha de alta', fechaLarga(socio.fechaAlta), 12, 123, 10);
+  rotulo(doc, 'Canal', canal === 'online' ? 'Online' : 'Presencial', 90, 123, 10);
+
+  let y = 140;
+  if (cuotas.length) {
+    const total = cuotas.reduce((s, c) => s + c.importe, 0);
+    rotulo(doc, 'Cobro de asociación', `${cuotas.map((c) => periodoTexto(c.periodo)).join(', ')}  ·  ${pesos(total)}  ·  Recibo N° ${String(cuotas[0].reciboNro).padStart(6, '0')}`, 12, y, 9.5);
+    y += 16;
+  }
+
+  doc.setFillColor(232, 245, 238);
+  doc.roundedRect(12, y - 6, W - 24, 13, 2, 2, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(31, 122, 85);
+  doc.text(limpio(reasociado ? 'Socio reasociado: alta definitiva registrada en el teatro' : 'Nuevo socio registrado en el teatro'), 16, y + 1.6);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.setTextColor(...GRIS);
+  doc.text('Con las cuotas al día, el socio accede al 30 % de descuento en entradas.', 12, 191);
+  doc.text('La cuota mensual se abona por separado (cobro periódico de cuotas).', 12, 196);
+  doc.text(limpio(`Emitido por el Sistema de Información del Teatro CaPaz · ${fechaCorta(hoyIso())} ${horaActual()}`), 12, 201);
+  return doc;
+}
+
+// ---------------------------------------------------------------------------
 // Informe para la Gerencia
 // ---------------------------------------------------------------------------
 
@@ -219,8 +284,12 @@ export async function pdfInforme({ titulo, finalidad, destinatario, filtros, kpi
   doc.setTextColor(239, 205, 131);
   doc.text('TEATRO CAPAZ S.A.  ·  INFORME DE GESTIÓN', M + 25, 13);
   doc.setFont('times', 'bold');
-  doc.setFontSize(17);
   doc.setTextColor(255, 255, 255);
+  // Los títulos largos ("Emitir reporte…") se achican hasta entrar en el ancho disponible
+  const anchoTitulo = W - M - (M + 25);
+  let tam = 17;
+  doc.setFontSize(tam);
+  while (tam > 10 && doc.getTextWidth(limpio(titulo)) > anchoTitulo) doc.setFontSize(--tam);
   doc.text(limpio(titulo), M + 25, 21);
 
   let y = 40;

@@ -9,8 +9,8 @@ import {
   describirUbicacion, ubicacionCorta, hoyIso, ocupadas, ESTADO_SOCIO, ESTADO_ENTRADA, edad,
 } from '../reglas.js';
 import { icono, esc, pesos, numero, fechaMedia, fechaCorta, fechaPartes, periodoTexto, etiqueta, nota, aviso, abrirModal, confirmar, setCargando, iniciales, errorCampo, esperar } from '../ui.js';
-import { registrarVenta, registrarPagoSinGuardar, pagarCuotas, bajaSocio, altaSocio, modificarSocio, registrarIngreso } from '../operaciones.js';
-import { pdfTickets, pdfRecibo, enviarPorCorreo, descargar } from '../pdf.js';
+import { registrarVenta, pagarCuotas, bajaSocio, altaSocio, modificarSocio, registrarIngreso, verificarPersonaSocio, importeAlta, PERSONA_YA_SOCIO, NUEVO_SOCIO_REGISTRADO } from '../operaciones.js';
+import { pdfTickets, pdfRecibo, pdfConstanciaAsociacion, enviarPorCorreo, descargar } from '../pdf.js';
 import { guardar } from '../estado.js';
 import { crearMapa } from '../mapa.js';
 
@@ -266,9 +266,8 @@ function pasoCliente(p) {
     else if (r.socio)
       resultado = `<div class="resultado-socio" style="border-color:var(--alerta)"><span class="avatar">${esc(iniciales(r.socio.nombre, r.socio.apellido))}</span>
         <div><strong>${esc(r.socio.nombre)} ${esc(r.socio.apellido)} · Socio N° ${r.socio.nroSocio}</strong><br>${etiqueta(ESTADO_SOCIO.deuda)}
-        <span class="pequeno texto-2">${r.est.vencidas.length} ${r.est.vencidas.length === 1 ? 'cuota vencida' : 'cuotas vencidas'}: ${r.est.vencidas.map((x) => periodoTexto(x.periodo)).join(', ')} · ${pesos(r.est.deuda)}. Sin descuento mientras tenga deuda.</span></div></div>
-        <div class="fila"><button class="boton boton--oro boton--chico" type="button" id="cobrar-deuda">${icono('banknote')} Cobrar la deuda ahora (${pesos(r.est.deuda)})</button>
-        <span class="pequeno texto-3">Si regulariza, se aplica el descuento en esta misma compra.</span></div>`;
+        <span class="pequeno texto-2">${r.est.vencidas.length} ${r.est.vencidas.length === 1 ? 'cuota vencida' : 'cuotas vencidas'}: ${r.est.vencidas.map((x) => periodoTexto(x.periodo)).join(', ')} · ${pesos(r.est.deuda)}.</span></div></div>
+        ${nota('Se vende sin descuento; regularizar en la sección Socios.', 'alerta', 'Socio con cuotas adeudadas')}`;
     else if (r.socioBaja) resultado = nota(`${esc(r.socioBaja.nombre)} ${esc(r.socioBaja.apellido)} fue socio hasta el ${fechaCorta(r.socioBaja.fechaBaja)} (baja). No corresponde el descuento.`, 'info', 'No es socio activo');
     else resultado = nota(`El documento ${esc(r.doc)} no corresponde a un socio. ${persona ? `Es cliente registrado: ${esc(persona.nombre)} ${esc(persona.apellido)}.` : ''} Puede asociarse en la sección Socios.`, 'info', 'No es socio');
     const calc = calcActual();
@@ -306,13 +305,6 @@ function pasoCliente(p) {
     setTimeout(() => raizActual.querySelector(v.nombre ? '#seguir' : '#c-nombre')?.focus(), 30);
   });
   p.querySelector('#atras').addEventListener('click', () => irPaso(2));
-  p.querySelector('#cobrar-deuda')?.addEventListener('click', () =>
-    dialogoCobroCuotas(r.socio, r.est.vencidas.map((x) => x.periodo), () => {
-      v.verif = verificarDocumento(v.doc);
-      pintarSeccion();
-      aviso('Socio regularizado', `Ahora está al día: se aplica el ${config('descuentoSocio', 30)} %.`, 'exito');
-    })
-  );
   p.querySelector('#seguir')?.addEventListener('click', () => {
     const n = p.querySelector('#c-nombre');
     if (!n.value.trim()) return errorCampo(n, 'Ingresá el nombre del cliente para el ticket.'), n.focus();
@@ -369,12 +361,12 @@ function pasoCobro(p) {
     setCargando(btn, true, 'Registrando…');
     const f = idx.funciones.get(v.funcionId);
     try {
+      // Cobro confirmado → se registra la venta con su pago en un único guardado
       const venta = await registrarVenta({
-        canal: 'presencial', funcion: f, codigos: [...v.seleccion], socio: v.verif.socio, calc, estado: 'confirmada', vendedorId: usuarioActual().id,
+        canal: 'presencial', funcion: f, codigos: [...v.seleccion], socio: v.verif.socio, calc, vendedorId: usuarioActual().id,
         cliente: { usuarioId: '', tipoDoc: v.tipoDoc, nroDoc: v.doc, nombre: v.nombre, email: v.email },
+        pago: { plataforma: 'Boletería', medio: v.medio },
       });
-      registrarPagoSinGuardar({ tipo: 'venta', origenId: venta.id, plataforma: 'Boletería', medio: v.medio, importe: venta.total, estado: 'aprobado' });
-      await guardar(['pagos'], 'cobro en boletería');
       v.venta = venta;
       irPaso(5);
     } catch (err) {
@@ -432,7 +424,7 @@ function pasoTicket(p) {
 }
 
 // ===========================================================================
-// COBRO DE CUOTAS (compartido entre venta y sección socios)
+// COBRO PERIÓDICO DE CUOTAS (sección socios; no forma parte de la venta)
 // ===========================================================================
 
 function dialogoCobroCuotas(socio, periodos, alTerminar) {
@@ -674,68 +666,184 @@ function dialogoSocio(c, socio) {
   });
 }
 
+/**
+ * Alta de socio (Registrar nuevo socio), en el orden del modelo:
+ * 1) solicitar documento → verificar si ya es socio (fin "Persona ya registrada como socio")
+ * 2) solicitar y registrar datos → 3) calcular e informar el importe → cobrar
+ *    (si el pago es rechazado no se registra nada) → registrar el cobro, generar el número
+ *    de socio y dar el alta definitiva → 4) emitir la constancia → "Nuevo socio registrado en el teatro".
+ */
 function dialogoAlta(c) {
+  const a = { paso: 1, tipoDoc: 'DNI', doc: '', verif: null, datos: null, medio: 'Efectivo', resultado: null };
   abrirModal({
     titulo: 'Alta de socio',
     ancho: true,
-    cuerpo: `
-      <p class="texto-2 pequeno">Se registran los datos personales, se indica la cuota mensual y se cobra la primera cuota.</p>
-      <form class="form" id="f-alta" novalidate>
-        <div class="fila-campos">
-          <div class="campo"><label for="a-tipo">Tipo de documento</label><select class="entrada" id="a-tipo"><option>DNI</option><option>Pasaporte</option><option>LE</option><option>LC</option></select></div>
-          <div class="campo"><label for="a-doc">Número</label><input class="entrada" id="a-doc" inputmode="numeric"></div>
-          <div class="campo"><label for="a-nac">Fecha de nacimiento</label><input class="entrada" id="a-nac" type="date" max="${hoyIso()}"></div></div>
-        <div class="fila-campos">
-          <div class="campo"><label for="a-nombre">Nombre</label><input class="entrada" id="a-nombre"></div>
-          <div class="campo"><label for="a-apellido">Apellido</label><input class="entrada" id="a-apellido"></div></div>
-        <div class="fila-campos">
-          <div class="campo"><label for="a-tel">Teléfono</label><input class="entrada" id="a-tel" type="tel"></div>
-          <div class="campo"><label for="a-email">Correo</label><input class="entrada" id="a-email" type="email"></div>
-          <div class="campo"><label for="a-medio">Medio de pago</label><select class="entrada" id="a-medio"><option>Efectivo</option><option>Tarjeta de débito</option><option>Tarjeta de crédito</option></select></div></div>
-        <div class="linea-total linea-total--grande"><span>Cuota mensual (${periodoTexto(hoyIso().slice(0, 7))})</span><span>${pesos(config('cuotaMensual', 12000))}</span></div>
-      </form>`,
-    pie: `<button class="boton boton--fantasma" data-cerrar type="button">Cancelar</button>
-          <button class="boton boton--oro" id="alta" type="button">${icono('receipt')} Cobrar y registrar socio</button>`,
+    cuerpo: `<div id="alta-paso"></div>`,
+    pie: `<button class="boton boton--fantasma" data-cerrar type="button">Cerrar</button>`,
     alAbrir(modal, cerrar) {
-      const $ = (id) => modal.querySelector('#' + id);
-      const docInp = $('a-doc');
-      docInp.addEventListener('change', () => {
-        // Si ya es cliente registrado, se completan sus datos
-        const u = db.usuarios.find((x) => x.nroDoc === docInp.value.replace(/\D/g, ''));
-        if (!u) return;
-        $('a-nombre').value ||= u.nombre;
-        $('a-apellido').value ||= u.apellido;
-        $('a-tel').value ||= u.telefono;
-        $('a-email').value ||= u.email;
-        $('a-nac').value ||= u.fechaNac;
-        aviso('Cliente registrado encontrado', 'Completamos los datos de su cuenta.', 'info', 3000);
-      });
-      $('alta').addEventListener('click', async (e) => {
-        const req = ['a-doc', 'a-nac', 'a-nombre', 'a-apellido', 'a-tel', 'a-email'];
-        let primero = null;
-        for (const id of req) {
-          errorCampo($(id), $(id).value.trim() ? '' : 'Dato obligatorio.');
-          if (!$(id).value.trim()) primero ||= $(id);
-        }
-        const doc = docInp.value.replace(/\D/g, '');
-        const activo = socioPorDocumento(doc);
-        if (doc && activo) {
-          errorCampo(docInp, `Ya es socio activo (N° ${activo.nroSocio}).`);
-          primero ||= docInp;
-        }
-        if ($('a-nac').value && edad($('a-nac').value) < 0) primero ||= $('a-nac');
-        if (primero) return primero.focus();
-        setCargando(e.currentTarget, true, 'Registrando…');
-        const { socio, cuotas } = await altaSocio(
-          { tipoDoc: $('a-tipo').value, nroDoc: doc, nombre: $('a-nombre').value.trim(), apellido: $('a-apellido').value.trim(), telefono: $('a-tel').value.trim(), email: $('a-email').value.trim(), fechaNac: $('a-nac').value },
-          { canal: 'presencial', registradoPor: usuarioActual().id, medio: $('a-medio').value }
-        );
-        const pdf = await pdfRecibo(socio, cuotas, 'Al día');
-        descargar(pdf, `recibo-capaz-${cuotas[0].reciboNro}.pdf`);
-        cerrar();
-        aviso(`Socio N° ${socio.nroSocio} registrado`, 'Se emitió el recibo de la primera cuota.', 'exito', 6000);
-        pintarSocios(c);
-      });
+      const cont = modal.querySelector('#alta-paso');
+      const $ = (id) => cont.querySelector('#' + id);
+      const pasosAlta = ['Documento', 'Datos', 'Importe y cobro', 'Constancia'];
+      const cabecera = () => `<ol class="pasos" style="margin-top:0">${pasosAlta.map((p, i) => `<li class="${i < a.paso - 1 ? 'hecho' : ''}" ${i === a.paso - 1 ? 'aria-current="step"' : ''}>${p}</li>`).join('')}</ol>`;
+      const tipos = ['DNI', 'Pasaporte', 'LE', 'LC'];
+
+      const pintar = () => {
+        if (a.paso === 1) pasoDocumento();
+        else if (a.paso === 2) pasoDatos();
+        else if (a.paso === 3) pasoCobro();
+        else pasoConstancia();
+      };
+
+      function pasoDocumento() {
+        const r = a.verif;
+        let resultado = '';
+        if (r?.resultado === 'socio')
+          resultado = `${nota(`${esc(r.socio.nombre)} ${esc(r.socio.apellido)} ya es socio N° ${r.socio.nroSocio}. No se registra una nueva asociación.`, 'alerta', PERSONA_YA_SOCIO)}
+            <div class="fila"><button class="boton boton--contorno" id="ver-socio" type="button">${icono('eye')} Ver ficha del socio</button></div>`;
+        else if (r?.resultado === 'baja')
+          resultado = `${nota(`${esc(r.socio.nombre)} ${esc(r.socio.apellido)} fue socio N° ${r.socio.nroSocio} hasta el ${fechaCorta(r.socio.fechaBaja)}. Se puede reactivar la asociación conservando su número.`, 'info', 'Socio dado de baja')}
+            <div class="fila fila--fin"><button class="boton boton--oro" id="seguir" type="button">${icono('user-plus')} Reactivar asociación</button></div>`;
+        else if (r?.resultado === 'nuevo')
+          resultado = `${nota(`El documento ${esc(r.doc)} no corresponde a un socio.${r.usuario ? ` Es cliente registrado: ${esc(r.usuario.nombre)} ${esc(r.usuario.apellido)}.` : ''}`, 'exito', 'Documento verificado')}
+            <div class="fila fila--fin"><button class="boton boton--oro" id="seguir" type="button">Solicitar datos ${icono('arrow-right')}</button></div>`;
+        cont.innerHTML = `${cabecera()}
+          <p class="texto-2 pequeno">Primero se solicita el documento para verificar si la persona ya es socio.</p>
+          <form class="grupo-entrada" id="f-doc-alta" novalidate>
+            <label class="oculto-visual" for="a-tipo">Tipo de documento</label>
+            <select class="entrada" id="a-tipo" style="max-width:140px">${tipos.map((t) => `<option ${a.tipoDoc === t ? 'selected' : ''}>${t}</option>`).join('')}</select>
+            <label class="oculto-visual" for="a-doc">Número de documento</label>
+            <input class="entrada" id="a-doc" inputmode="numeric" placeholder="Número de documento" value="${esc(a.doc)}" autocomplete="off">
+            <button class="boton boton--oro" type="submit">${icono('search')} Verificar</button>
+          </form>
+          <div class="pila-chica">${resultado}</div>`;
+        $('f-doc-alta').addEventListener('submit', (e) => {
+          e.preventDefault();
+          const inp = $('a-doc');
+          const doc = inp.value.replace(/\D/g, '');
+          if (doc.length < 7) return errorCampo(inp, 'Ingresá un documento válido (7 a 9 dígitos).');
+          a.tipoDoc = $('a-tipo').value;
+          a.doc = doc;
+          a.verif = verificarPersonaSocio(doc);
+          a.datos = null;
+          pintar();
+          $('seguir')?.focus();
+        });
+        $('ver-socio')?.addEventListener('click', () => {
+          cerrar();
+          dialogoSocio(c, r.socio);
+        });
+        $('seguir')?.addEventListener('click', () => {
+          a.paso = 2;
+          pintar();
+        });
+        $('a-doc').focus();
+      }
+
+      function pasoDatos() {
+        const base = a.verif.socio || a.verif.usuario || {};
+        const d = a.datos || { nombre: base.nombre || '', apellido: base.apellido || '', telefono: base.telefono || '', email: base.email || '', fechaNac: base.fechaNac || '' };
+        cont.innerHTML = `${cabecera()}
+          <p class="texto-2 pequeno">${esc(a.tipoDoc)} ${esc(a.doc)}${a.verif.usuario || a.verif.socio ? ' · completamos los datos que ya estaban registrados.' : ''}</p>
+          <form class="form" id="f-alta" novalidate>
+            <div class="fila-campos">
+              <div class="campo"><label for="a-nombre">Nombre</label><input class="entrada" id="a-nombre" value="${esc(d.nombre)}"></div>
+              <div class="campo"><label for="a-apellido">Apellido</label><input class="entrada" id="a-apellido" value="${esc(d.apellido)}"></div>
+              <div class="campo"><label for="a-nac">Fecha de nacimiento</label><input class="entrada" id="a-nac" type="date" max="${hoyIso()}" value="${esc(d.fechaNac)}"></div></div>
+            <div class="fila-campos">
+              <div class="campo"><label for="a-tel">Teléfono</label><input class="entrada" id="a-tel" type="tel" value="${esc(d.telefono)}"></div>
+              <div class="campo"><label for="a-email">Correo</label><input class="entrada" id="a-email" type="email" value="${esc(d.email)}"></div></div>
+            <div class="fila fila--entre"><button class="boton boton--fantasma" type="button" id="atras">${icono('arrow-left')} Documento</button>
+            <button class="boton boton--oro" type="submit">Registrar datos y calcular importe ${icono('arrow-right')}</button></div>
+          </form>`;
+        $('atras').addEventListener('click', () => {
+          a.paso = 1;
+          pintar();
+        });
+        $('f-alta').addEventListener('submit', (e) => {
+          e.preventDefault();
+          let primero = null;
+          for (const id of ['a-nombre', 'a-apellido', 'a-nac', 'a-tel', 'a-email']) {
+            errorCampo($(id), $(id).value.trim() ? '' : 'Dato obligatorio.');
+            if (!$(id).value.trim()) primero ||= $(id);
+          }
+          if ($('a-nac').value && edad($('a-nac').value) < 0) primero ||= $('a-nac');
+          if (primero) return primero.focus();
+          a.datos = {
+            tipoDoc: a.tipoDoc, nroDoc: a.doc, nombre: $('a-nombre').value.trim(), apellido: $('a-apellido').value.trim(),
+            telefono: $('a-tel').value.trim(), email: $('a-email').value.trim(), fechaNac: $('a-nac').value,
+          };
+          a.paso = 3;
+          pintar();
+        });
+        $('a-nombre').focus();
+      }
+
+      function pasoCobro() {
+        const d = a.datos;
+        const importe = importeAlta();
+        cont.innerHTML = `${cabecera()}
+          <dl class="lista-def"><dt>Persona</dt><dd>${esc(d.nombre)} ${esc(d.apellido)} · ${esc(d.tipoDoc)} ${esc(d.nroDoc)}</dd>
+          <dt>Contacto</dt><dd>${esc(d.telefono)} · ${esc(d.email)}</dd><dt>Nacimiento</dt><dd>${fechaCorta(d.fechaNac)}</dd></dl>
+          <div class="linea-total linea-total--grande"><span>Importe a cobrar: primera cuota (${periodoTexto(hoyIso().slice(0, 7))})</span><span>${pesos(importe)}</span></div>
+          <div class="campo"><label for="a-medio">Medio de pago</label><select class="entrada" id="a-medio">${['Efectivo', 'Tarjeta de débito', 'Tarjeta de crédito'].map((m) => `<option ${a.medio === m ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
+          ${nota('Informá el importe y procesá el cobro. El socio se registra solo con el cobro confirmado.', 'info')}
+          <div class="fila fila--entre">
+            <button class="boton boton--peligro" type="button" id="rechazado">${icono('circle-x')} Pago rechazado</button>
+            <button class="boton boton--oro" type="button" id="cobrado">${icono('receipt')} Cobro confirmado: registrar socio</button>
+          </div>
+          <button class="boton boton--fantasma boton--chico" type="button" id="atras">${icono('arrow-left')} Volver a los datos</button>`;
+        $('a-medio').addEventListener('change', (e) => (a.medio = e.target.value));
+        $('atras').addEventListener('click', () => {
+          a.paso = 2;
+          pintar();
+        });
+        $('rechazado').addEventListener('click', () => {
+          cerrar();
+          aviso('Pago rechazado', 'No se registró el socio ni ningún cobro.', 'info', 6000);
+        });
+        $('cobrado').addEventListener('click', async (e) => {
+          const btn = e.currentTarget;
+          setCargando(btn, true, 'Registrando…');
+          try {
+            a.resultado = await altaSocio(a.datos, { canal: 'presencial', registradoPor: usuarioActual().id, medio: a.medio });
+          } catch (err) {
+            setCargando(btn, false);
+            if (err.message === PERSONA_YA_SOCIO) {
+              a.paso = 1;
+              a.verif = verificarPersonaSocio(a.doc);
+              return pintar();
+            }
+            return aviso('No se pudo registrar el socio', err.message, 'error', 7000);
+          }
+          a.paso = 4;
+          pintar();
+          pintarSocios(c);
+        });
+      }
+
+      function pasoConstancia() {
+        const { socio, cuotas, reasociado } = a.resultado;
+        let constancia = null;
+        let recibo = null;
+        const bajarConstancia = async () => descargar((constancia ||= await pdfConstanciaAsociacion(socio, { cuotas, canal: 'presencial', reasociado })), `constancia-socio-${socio.nroSocio}.pdf`);
+        cont.innerHTML = `${cabecera()}
+          <div class="confirmacion" style="margin:0;width:100%">
+            <div class="sello-ok">${icono('check')}</div>
+            <h2>${NUEVO_SOCIO_REGISTRADO}</h2>
+            <p class="texto-2">${esc(socio.nombre)} ${esc(socio.apellido)} · Socio N° <b>${socio.nroSocio}</b> · Alta ${fechaCorta(socio.fechaAlta)}${reasociado ? ' · reasociación' : ''}</p>
+            <p class="pequeno texto-3">Cobro registrado: ${pesos(cuotas.reduce((s, q) => s + q.importe, 0))} · Recibo N° ${cuotas[0].reciboNro}</p>
+            <div class="fila" style="justify-content:center">
+              <button class="boton boton--oro" type="button" id="constancia">${icono('printer')} Constancia de asociación (PDF)</button>
+              <button class="boton boton--contorno" type="button" id="recibo">${icono('receipt')} Recibo de la primera cuota</button>
+            </div>
+          </div>`;
+        $('constancia').addEventListener('click', bajarConstancia);
+        $('recibo').addEventListener('click', async () => descargar((recibo ||= await pdfRecibo(socio, cuotas, 'Al día')), `recibo-capaz-${cuotas[0].reciboNro}.pdf`));
+        bajarConstancia();
+        aviso(NUEVO_SOCIO_REGISTRADO, `Socio N° ${socio.nroSocio}. Se emitió la constancia de asociación.`, 'exito', 6000);
+      }
+
+      pintar();
     },
   });
 }

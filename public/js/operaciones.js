@@ -14,24 +14,40 @@ function codigoEntrada() {
   return s;
 }
 
+/** Toma la longitud de las tablas antes de modificarlas para deshacer si el guardado falla */
+function marcar(tablas) {
+  return Object.fromEntries(tablas.map((t) => [t, (db[t] || []).length]));
+}
+function deshacer(marca) {
+  for (const [t, n] of Object.entries(marca)) if (db[t] && db[t].length > n) db[t].length = n;
+}
+
+/** Ubicaciones elegidas que ya no están disponibles (se vuelve a verificar antes de registrar) */
+export function ubicacionesTomadas(funcionId, codigos) {
+  const occ = ocupadas(funcionId);
+  return codigos.filter((c) => occ.has(c));
+}
+
 /**
- * Registrar la venta (online queda "pendiente" hasta que la plataforma externa confirme el pago;
- * presencial se registra confirmada después del cobro en boletería).
+ * Registrar la venta. Se llama SOLO con el cobro confirmado (boletería: pago recibido;
+ * online: la plataforma externa aprobó el pago). Se vuelve a verificar la disponibilidad y
+ * se registran venta, entradas y pago en un único guardado. Si el cobro no se confirmó,
+ * no se llama y no se registra nada.
  */
-export async function registrarVenta({ canal, funcion, codigos, cliente, socio, calc, vendedorId = '', estado }) {
-  const occ = ocupadas(funcion.id);
-  const tomadas = codigos.filter((c) => occ.has(c));
+export async function registrarVenta({ canal, funcion, codigos, cliente, socio, calc, vendedorId = '', pago }) {
+  const tomadas = ubicacionesTomadas(funcion.id, codigos);
   if (tomadas.length) {
     const err = new Error('Algunas ubicaciones ya no están disponibles');
     err.tomadas = tomadas;
     throw err;
   }
+  const marca = marcar(['ventas', 'entradas', 'pagos']);
   const venta = {
     id: nuevoId('ventas', 'V'), nro: siguienteNumero('ventas', 'nro'), fecha: hoyIso(), hora: horaActual(), canal,
     funcionId: funcion.id, usuarioId: cliente.usuarioId || '', clienteTipoDoc: cliente.tipoDoc || 'DNI', clienteDoc: cliente.nroDoc || '',
     clienteNombre: cliente.nombre, clienteEmail: cliente.email || '', esSocio: calc.beneficio?.tipo === 'socio', socioId: calc.beneficio?.tipo === 'socio' ? socio.id : '',
     cantidad: codigos.length, subtotal: calc.subtotal, descuento: calc.descuento, detalleDescuento: calc.detalle,
-    cargoServicio: calc.cargo, total: calc.total, estado, reintegro: 0, vendedorId, emailEnviado: false,
+    cargoServicio: calc.cargo, total: calc.total, estado: 'confirmada', reintegro: 0, vendedorId, emailEnviado: false,
   };
   db.ventas.push(venta);
   let n = parseInt(nuevoId('entradas', 'E').slice(1), 10);
@@ -39,11 +55,20 @@ export async function registrarVenta({ canal, funcion, codigos, cliente, socio, 
     const u = ubicacion(c);
     db.entradas.push({
       id: 'E' + String(n++).padStart(5, '0'), ventaId: venta.id, funcionId: funcion.id, ubicacion: c, sectorId: u.sectorId,
-      precio: precio(funcion.id, u.sectorId), codigo: codigoEntrada(), estado: estado === 'confirmada' ? 'valida' : 'reservada',
+      precio: precio(funcion.id, u.sectorId), codigo: codigoEntrada(), estado: 'valida',
       reprogramada: false, funcionOriginalId: '', fechaIngreso: '',
     });
   }
-  await guardar(['ventas', 'entradas'], `venta ${canal}`);
+  registrarPagoSinGuardar({
+    tipo: 'venta', origenId: venta.id, plataforma: pago?.plataforma || (canal === 'online' ? 'PagoSeguro (externa)' : 'Boletería'),
+    medio: pago?.medio || '', importe: venta.total, estado: 'aprobado', referencia: pago?.referencia || '',
+  });
+  try {
+    await guardar(['ventas', 'entradas', 'pagos'], `venta ${canal}`);
+  } catch (err) {
+    deshacer(marca);
+    throw err;
+  }
   return venta;
 }
 
@@ -56,23 +81,6 @@ export function registrarPagoSinGuardar({ tipo, origenId, plataforma, medio, imp
   return p;
 }
 
-/** La plataforma externa informa el resultado del pago de una venta online */
-export async function resultadoPagoVenta(venta, { aprobado, medio }) {
-  registrarPagoSinGuardar({ tipo: 'venta', origenId: venta.id, plataforma: 'PagoSeguro (externa)', medio, importe: venta.total, estado: aprobado ? 'aprobado' : 'rechazado' });
-  if (aprobado) {
-    venta.estado = 'confirmada';
-    for (const e of idx.entradasPorVenta.get(venta.id) || []) if (e.estado === 'reservada') e.estado = 'valida';
-  }
-  await guardar(['pagos', 'ventas', 'entradas'], aprobado ? 'pago aprobado' : 'pago rechazado');
-}
-
-/** Se abandona una compra online pendiente: se liberan las ubicaciones */
-export async function anularVentaPendiente(venta, estado = 'rechazada') {
-  venta.estado = estado;
-  for (const e of idx.entradasPorVenta.get(venta.id) || []) e.estado = 'anulada';
-  await guardar(['ventas', 'entradas'], 'venta anulada');
-}
-
 export async function marcarEmailEnviado(venta) {
   venta.emailEnviado = true;
   await guardar(['ventas'], 'tickets enviados');
@@ -82,24 +90,63 @@ export async function marcarEmailEnviado(venta) {
 // Socios y cuotas
 // ---------------------------------------------------------------------------
 
+export const PERSONA_YA_SOCIO = 'Persona ya registrada como socio';
+export const NUEVO_SOCIO_REGISTRADO = 'Nuevo socio registrado en el teatro';
+
+/**
+ * Paso 1 del alta: con el documento se verifica si la persona ya es socio.
+ * resultado: 'socio' (activo: termina con "Persona ya registrada como socio"),
+ * 'baja' (se ofrece la reasociación) o 'nuevo'.
+ */
+export function verificarPersonaSocio(nroDoc) {
+  const doc = String(nroDoc ?? '').replace(/\D/g, '');
+  const socio = (db.socios || []).find((s) => s.nroDoc === doc) || null;
+  const usuario = (db.usuarios || []).find((u) => u.nroDoc === doc) || null;
+  const resultado = !socio ? 'nuevo' : socio.estado === 'baja' ? 'baja' : 'socio';
+  return { doc, resultado, socio, usuario };
+}
+
+/** Importe a cobrar en la asociación: la primera cuota (configuración "cuotaMensual") */
+export function importeAlta() {
+  return config('cuotaMensual', 12000);
+}
+
+/**
+ * Alta definitiva del socio. Se llama SOLO con el cobro confirmado: registra el cobro
+ * (primera cuota y pago), genera el número de socio y da el alta en un único guardado.
+ * Si el cobro fue rechazado no se llama y no se registra nada.
+ */
 export async function altaSocio(datos, { canal, registradoPor, medio }) {
-  const existente = (db.socios || []).find((s) => s.nroDoc === datos.nroDoc);
+  const v = verificarPersonaSocio(datos.nroDoc);
+  if (v.resultado === 'socio') {
+    const err = new Error(PERSONA_YA_SOCIO);
+    err.socio = v.socio;
+    throw err;
+  }
+  const marca = marcar(['socios', 'cuotas', 'pagos']);
+  const previo = v.socio ? { ...v.socio } : null;
   let socio;
-  if (existente) {
-    // Reasociación de alguien que se había dado de baja
-    socio = existente;
-    Object.assign(socio, datos, { estado: 'activo', fechaAlta: hoyIso(), fechaBaja: '', motivoBaja: '' });
+  if (v.socio) {
+    // Reasociación de alguien que se había dado de baja: conserva su número de socio
+    socio = v.socio;
+    Object.assign(socio, datos, { nroDoc: v.doc, estado: 'activo', fechaAlta: hoyIso(), fechaBaja: '', motivoBaja: '' });
   } else {
     socio = {
-      id: nuevoId('socios', 'S', 3), nroSocio: siguienteNumero('socios', 'nroSocio') || 1001, tipoDoc: datos.tipoDoc, nroDoc: datos.nroDoc,
+      id: nuevoId('socios', 'S', 3), nroSocio: Math.max(siguienteNumero('socios', 'nroSocio'), 1001), tipoDoc: datos.tipoDoc, nroDoc: v.doc,
       nombre: datos.nombre, apellido: datos.apellido, telefono: datos.telefono, email: datos.email, fechaNac: datos.fechaNac,
       fechaAlta: hoyIso(), estado: 'activo', fechaBaja: '', motivoBaja: '',
     };
     db.socios.push(socio);
   }
   const cuotas = registrarCuotasSinGuardar(socio, [hoyIso().slice(0, 7)], { canal, registradoPor, medio });
-  await guardar(['socios', 'cuotas', 'pagos'], 'alta de socio');
-  return { socio, cuotas };
+  try {
+    await guardar(['socios', 'cuotas', 'pagos'], 'alta de socio');
+  } catch (err) {
+    deshacer(marca);
+    if (previo) Object.assign(socio, previo);
+    throw err;
+  }
+  return { socio, cuotas, reasociado: !!previo };
 }
 
 function registrarCuotasSinGuardar(socio, periodos, { canal, registradoPor, medio }) {
