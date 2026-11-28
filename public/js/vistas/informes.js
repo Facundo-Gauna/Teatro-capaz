@@ -1,17 +1,238 @@
 // Informes para la Gerencia (rol encargado o administrador).
 // Cada informe se recalcula al instante cuando cambian los datos (ventas, cuotas, socios).
+// Primero van los tres reportes pedidos por la cátedra (con periodicidad) y el listado de
+// control de la Entrega 3; después, los informes adicionales del grupo.
 // Para agregar un informe nuevo, sumar un objeto a la lista INFORMES con su función calcular().
-import { db, idx, alCambiar } from '../estado.js';
-import { estadoSocio, periodos, hoyIso, sumarDias, isoFecha, ubicaciones, ocupadas } from '../reglas.js';
+// Los cálculos puros (sin pantalla) están en ../informes-calculos.js.
+import { db, idx, alCambiar, config } from '../estado.js';
+import { estadoSocio, periodos, hoyIso, sumarDias, isoFecha, ubicaciones, vencimiento } from '../reglas.js';
 import { icono, esc, pesos, numero, porcentaje, fechaCorta, fechaMedia, periodoTexto, aviso, setCargando } from '../ui.js';
 import { pdfInforme, descargar } from '../pdf.js';
+import {
+  ventasCobradas, pagosAprobadosPorVenta, rangoPeriodo, clavePeriodo, periodosConDatos, listaMeses,
+  reporteVentas, reporteAsistencia, reporteCuotasSocios, capacidadHabilitada, pagosConTicketsPendientes,
+} from '../informes-calculos.js';
 
 const PALETA = ['#7a3d9e', '#d9ad55', '#3f9a83', '#c46a4a', '#5f7fbf', '#b0476e', '#8a8f9c'];
 
-const ventasConfirmadas = (f) => db.ventas.filter((v) => v.estado === 'confirmada' && (!f.desde || v.fecha >= f.desde) && (!f.hasta || v.fecha <= f.hasta));
+// Solo cuentan las ventas con cobro confirmado (ver informes-calculos.js)
+const ventasConfirmadas = (f) => ventasCobradas(db.ventas, db.pagos).filter((v) => (!f.desde || v.fecha >= f.desde) && (!f.hasta || v.fecha <= f.hasta));
 const entradasDe = (venta) => (idx.entradasPorVenta.get(venta.id) || []).filter((e) => e.estado === 'valida' || e.estado === 'usada');
 
+const PERIODICIDAD = { diario: 'Diario', semanal: 'Semanal', mensual: 'Mensual' };
+const CANAL = { presencial: 'Boletería', online: 'Online' };
+const DESCUENTO = { socio: 'Socio', promocion: 'Promoción', ninguno: 'Sin descuento' };
+
+function textoPeriodo(periodicidad, clave) {
+  if (!clave) return '—';
+  if (periodicidad === 'mensual') return periodoTexto(clave);
+  if (periodicidad === 'semanal') {
+    const r = rangoPeriodo('semanal', clave);
+    return `Semana del ${fechaCorta(r.desde)} al ${fechaCorta(r.hasta)}`;
+  }
+  return fechaMedia(clave);
+}
+
+/** Opciones de período: las que tienen datos, de la más reciente a la más antigua */
+function opcionesPeriodo(periodicidad, fechas) {
+  return periodosConDatos(periodicidad, fechas).map((clave) => ({ valor: clave, texto: textoPeriodo(periodicidad, clave) }));
+}
+
+/** Período por defecto: el más reciente que ya empezó (si no hay, el más próximo) */
+function periodoPorDefecto(opciones) {
+  const hoy = hoyIso();
+  return (opciones.find((o) => o.valor <= hoy) || opciones[opciones.length - 1])?.valor || '';
+}
+
+function nombreFuncion(funcionId) {
+  const fn = idx.funciones.get(funcionId);
+  if (!fn) return funcionId || '—';
+  return `${idx.obras.get(fn.obraId)?.nombre || fn.obraId} · ${fechaCorta(fn.fecha)} ${fn.hora}`;
+}
+
+function capacidadDe(fn) {
+  return capacidadHabilitada(idx.salas.get(fn.salaId), ubicaciones().length);
+}
+
+const pct = (v, dec = 1) => (v === null || v === undefined ? '—' : porcentaje(v, dec));
+
 export const INFORMES = [
+  {
+    id: 'ventas-periodo',
+    grupo: 'catedra',
+    titulo: 'Emitir reporte de ventas de entradas por período',
+    corto: 'Ventas por período',
+    icono: 'receipt',
+    destinatario: 'Gerencia Administrativa',
+    nivel: 'Táctico',
+    finalidad: 'Controlar las ventas de entradas del período (fecha, función, cantidad, canal, descuentos e importes) y comparar la venta en boletería con la venta online.',
+    filtro: 'periodo',
+    periodicidades: ['diario', 'semanal', 'mensual'],
+    etiquetaFiltro: 'Fecha de la venta',
+    periodos: (periodicidad) => opcionesPeriodo(periodicidad, ventasCobradas(db.ventas, db.pagos).map((v) => v.fecha)),
+    calcular(f) {
+      const { desde, hasta } = rangoPeriodo(f.periodicidad, f.periodo);
+      const r = f.periodo ? reporteVentas({ ventas: db.ventas, pagos: db.pagos, desde, hasta }) : reporteVentas({ ventas: [] });
+      const { presencial: b, online: o } = r.porCanal;
+      const tot = r.total.total;
+      const filaTotal = (nombre, c) => ['', nombre, '', numero(c.entradas), `${numero(c.ventas)} ventas`, pesos(c.subtotal), pesos(c.descuento), pesos(c.total)];
+      return {
+        kpis: [
+          { etiqueta: `Total del período · ${numero(r.total.entradas)} entradas`, valor: pesos(tot) },
+          { etiqueta: `Boletería · ${numero(b.entradas)} entradas`, valor: pesos(b.total) },
+          { etiqueta: `Online · ${numero(o.entradas)} entradas`, valor: pesos(o.total) },
+          { etiqueta: `Descuentos (socio ${pesos(r.porDescuento.socio.descuento)} · promoción ${pesos(r.porDescuento.promocion.descuento)})`, valor: pesos(r.total.descuento) },
+        ],
+        torta: { titulo: 'Importe vendido por canal', etiquetas: ['Boletería (presencial)', 'Online'], valores: [b.total, o.total] },
+        conclusion: tot
+          ? `En ${esc(textoPeriodo(f.periodicidad, f.periodo).toLowerCase())} se vendieron <b>${numero(r.total.entradas)} entradas</b> por <b>${pesos(tot)}</b>. La boletería aporta el <b>${porcentaje(b.total / tot)}</b> (${numero(b.entradas)} entradas) y la venta online el <b>${porcentaje(o.total / tot)}</b> (${numero(o.entradas)} entradas).`
+          : 'No hay ventas con cobro confirmado en el período elegido.',
+        columnas: [
+          { titulo: 'Fecha', ancho: 0.8 }, { titulo: 'Función', ancho: 2.1 }, { titulo: 'Canal', ancho: 0.8 }, { titulo: 'Entradas', der: true, ancho: 0.75 },
+          { titulo: 'Descuento', ancho: 1.2 }, { titulo: 'Subtotal', der: true, ancho: 1 }, { titulo: 'Desc. $', der: true, ancho: 0.9 }, { titulo: 'Importe', der: true, ancho: 1 },
+        ],
+        filas: [
+          ...r.filas.map((x) => [
+            fechaCorta(x.fecha), nombreFuncion(x.funcionId), CANAL[x.canal], numero(x.entradas),
+            x.tipoDescuento === 'promocion' && x.detalleDescuento ? `Promoción: ${x.detalleDescuento}` : DESCUENTO[x.tipoDescuento],
+            pesos(x.subtotal), pesos(x.descuento), pesos(x.total),
+          ]),
+          ...(r.filas.length ? [filaTotal('Total boletería', b), filaTotal('Total online', o), filaTotal('Total del período', r.total)] : []),
+        ],
+        filasTotales: r.filas.length ? 3 : 0,
+        nota: 'Solo se incluyen ventas con el cobro confirmado (las canceladas, rechazadas o reservas sin pago no cuentan). Importe = subtotal − descuento + cargo por servicio online.',
+      };
+    },
+  },
+  {
+    id: 'asistencia',
+    grupo: 'catedra',
+    titulo: 'Emitir reporte de asistencia y ocupación por función',
+    corto: 'Asistencia y ocupación',
+    icono: 'scan-line',
+    destinatario: 'Gerencia General',
+    nivel: 'Estratégico',
+    finalidad: 'Comparar, por función, las entradas vendidas con la asistencia efectiva (ingresos validados en la puerta) sobre la capacidad habilitada de la sala, para evaluar la programación.',
+    filtro: 'periodo',
+    periodicidades: ['diario', 'semanal'],
+    etiquetaFiltro: 'Fecha de la función',
+    periodos: (periodicidad) => opcionesPeriodo(periodicidad, db.funciones.filter((x) => x.estado !== 'cancelada').map((x) => x.fecha)),
+    calcular(f) {
+      const { desde, hasta } = rangoPeriodo(f.periodicidad, f.periodo);
+      const r = reporteAsistencia({ funciones: f.periodo ? db.funciones : [], entradas: db.entradas, desde, hasta, hoy: hoyIso(), capacidadDe });
+      const t = r.totales;
+      return {
+        kpis: [
+          { etiqueta: 'Ocupación vendida', valor: porcentaje(t.ocupacion, 1) },
+          { etiqueta: `Entradas vendidas de ${numero(t.capacidad)} ubicaciones`, valor: numero(t.vendidas) },
+          { etiqueta: 'Asistencia efectiva (funciones realizadas)', valor: pct(t.asistencia) },
+          { etiqueta: 'Ausentes (vendidas sin ingreso)', valor: t.realizadas ? numero(t.ausentes) : '—' },
+        ],
+        torta: { titulo: 'Ubicaciones de las funciones del período', etiquetas: ['Ingresaron', 'Vendidas sin ingreso', 'Sin vender'], valores: [t.ingresos, t.vendidas - t.ingresos, Math.max(0, t.capacidad - t.vendidas)] },
+        conclusion: t.funciones
+          ? `${t.funciones === 1 ? 'La función' : `Las ${t.funciones} funciones`} de ${esc(textoPeriodo(f.periodicidad, f.periodo).toLowerCase())} ${t.funciones === 1 ? 'vendió' : 'vendieron'} el <b>${porcentaje(t.ocupacion, 1)}</b> de su capacidad habilitada. ${t.realizadas ? `En ${t.realizadas === 1 ? 'la función ya realizada' : `las ${t.realizadas} ya realizadas`} ingresó el <b>${pct(t.asistencia)}</b> de quienes compraron (${numero(t.ausentes)} ausentes).` : 'Ninguna se realizó todavía: la asistencia efectiva se conocerá al validar los ingresos.'}`
+          : 'No hay funciones en el período elegido.',
+        columnas: [
+          { titulo: 'Función', ancho: 2.2 }, { titulo: 'Sala', ancho: 0.7 }, { titulo: 'Capacidad', der: true, ancho: 0.8 }, { titulo: 'Vendidas', der: true, ancho: 0.8 },
+          { titulo: 'Ingresos', der: true, ancho: 0.8 }, { titulo: 'Ocupación', der: true, ancho: 1.1, barra: true }, { titulo: 'Asistencia', der: true, ancho: 0.9 }, { titulo: 'Ausentes', der: true, ancho: 0.8 },
+        ],
+        filas: r.filas.map((x) => [
+          nombreFuncion(x.funcion.id), idx.salas.get(x.funcion.salaId)?.nombre || x.funcion.salaId, numero(x.capacidad), numero(x.vendidas), numero(x.ingresos),
+          porcentaje(x.ocupacion, 1), x.realizada ? pct(x.asistencia) : 'Por realizarse', x.realizada ? numero(x.ausentes) : '—',
+        ]),
+        barras: r.filas.map((x) => x.ocupacion),
+        nota: 'Ocupación = entradas vendidas / capacidad habilitada de la sala. Asistencia = ingresos validados / entradas vendidas. Las funciones canceladas no se informan.',
+      };
+    },
+  },
+  {
+    id: 'cuotas-socios',
+    grupo: 'catedra',
+    titulo: 'Emitir reporte mensual de estado de cuenta y cuotas de socios',
+    corto: 'Cuotas de socios',
+    icono: 'id-card',
+    destinatario: 'Departamento de Socios y Gerencia Administrativa',
+    nivel: 'Táctico',
+    finalidad: 'Conocer, al cierre de cada mes, qué socios pagaron la cuota del período, quiénes adeudan cuotas vencidas y el monto total adeudado.',
+    filtro: 'periodo',
+    periodicidades: ['mensual'],
+    etiquetaFiltro: 'Mes',
+    periodos: () => {
+      const altas = db.socios.map((s) => s.fechaAlta).filter(Boolean).sort();
+      const hoy = hoyIso().slice(0, 7);
+      if (!altas.length) return [];
+      return listaMeses(altas[0].slice(0, 7), hoy).reverse().map((p) => ({ valor: p, texto: periodoTexto(p) }));
+    },
+    calcular(f) {
+      const cuotaMensual = config('cuotaMensual', 12000);
+      const r = f.periodo
+        ? reporteCuotasSocios({ socios: db.socios, cuotas: db.cuotas, periodo: f.periodo, hoy: hoyIso(), cuotaMensual, vencimientoDe: vencimiento })
+        : { filas: [], totales: { socios: 0, aldia: 0, deuda: 0, baja: 0, cuotasPagadas: 0, cuotasAdeudadas: 0, montoAdeudado: 0, recaudadoEnMes: 0 } };
+      const t = r.totales;
+      const ESTADO = { aldia: 'Al día', deuda: 'Con deuda', baja: 'Baja' };
+      const cuotaTexto = (c) =>
+        c.estado === 'pagada' ? `Pagada ${fechaCorta(c.fechaPago)}` : c.estado === 'vencida' ? 'Vencida impaga' : c.estado === 'baja' ? 'No corresponde (baja)' : `Pendiente (vence ${fechaCorta(c.vencimiento)})`;
+      const mes = f.periodo ? periodoTexto(f.periodo) : '—';
+      return {
+        kpis: [
+          { etiqueta: `Socios del mes · ${t.aldia} al día`, valor: numero(t.socios) },
+          { etiqueta: 'Cuotas del período cobradas', valor: `${numero(t.cuotasPagadas)} de ${numero(t.socios - t.baja)}` },
+          { etiqueta: `Monto adeudado · ${numero(t.cuotasAdeudadas)} cuotas`, valor: pesos(t.montoAdeudado) },
+          { etiqueta: 'Cobrado por cuotas en el mes', valor: pesos(t.recaudadoEnMes) },
+        ],
+        torta: { titulo: `Estado de los socios · ${mes}`, etiquetas: ['Al día', 'Con deuda', 'Baja en el mes'], valores: [t.aldia, t.deuda, t.baja] },
+        conclusion: t.socios
+          ? `Al ${fechaCorta(t.corte)}, <b>${numero(t.aldia)}</b> de ${numero(t.socios)} socios están al día y <b>${numero(t.deuda)}</b> tienen cuotas vencidas por <b>${pesos(t.montoAdeudado)}</b>. Se ${t.cuotasPagadas === 1 ? 'cobró 1 cuota' : `cobraron ${numero(t.cuotasPagadas)} cuotas`} de ${esc(mes.toLowerCase())}.`
+          : 'No hay socios en el mes elegido.',
+        columnas: [
+          { titulo: 'N° socio', ancho: 0.7 }, { titulo: 'Socio', ancho: 1.8 }, { titulo: 'Estado', ancho: 0.9 }, { titulo: 'Cuota del período', ancho: 1.6 },
+          { titulo: 'Adeudadas', der: true, ancho: 0.8 }, { titulo: 'Monto adeudado', der: true, ancho: 1.1 }, { titulo: 'Último pago', ancho: 0.9 },
+        ],
+        filas: [
+          ...r.filas.map((x) => [String(x.socio.nroSocio), `${x.socio.nombre} ${x.socio.apellido}`, ESTADO[x.estado], cuotaTexto(x.cuota), numero(x.adeudadas), pesos(x.montoAdeudado), x.ultimoPago ? fechaCorta(x.ultimoPago) : 'Sin pagos']),
+          ...(r.filas.length ? [['', 'Totales', `${t.aldia} al día · ${t.deuda} con deuda`, `${t.cuotasPagadas} pagadas`, numero(t.cuotasAdeudadas), pesos(t.montoAdeudado), '']] : []),
+        ],
+        filasTotales: r.filas.length ? 1 : 0,
+        nota: `Estado de cuenta a la fecha de corte (fin de mes, o hoy si el mes está en curso), contando solo los pagos registrados hasta ese día. Las cuotas vencidas se valorizan a la cuota vigente (${pesos(cuotaMensual)}).`,
+      };
+    },
+  },
+  {
+    id: 'tickets-pendientes',
+    grupo: 'catedra',
+    titulo: 'Emitir listado de pagos confirmados con tickets pendientes de envío',
+    corto: 'Tickets pendientes de envío',
+    icono: 'mail',
+    destinatario: 'Administración y Boletería',
+    nivel: 'Operativo (control)',
+    finalidad: 'Conciliar los pagos aprobados por la plataforma externa con el envío de tickets: lista las ventas online cobradas cuyos tickets todavía no se enviaron por correo.',
+    filtro: 'ninguno',
+    calcular() {
+      const r = pagosConTicketsPendientes({ ventas: db.ventas, pagos: db.pagos });
+      const t = r.totales;
+      return {
+        kpis: [
+          { etiqueta: 'Ventas con tickets pendientes', valor: numero(t.pendientes) },
+          { etiqueta: 'Entradas a enviar', valor: numero(t.entradas) },
+          { etiqueta: 'Importe cobrado involucrado', valor: pesos(t.importe) },
+          { etiqueta: 'Pago más antiguo sin envío', valor: r.filas[0] ? fechaCorta(r.filas[0].fecha) : '—' },
+        ],
+        torta: { titulo: 'Ventas online con pago confirmado', etiquetas: ['Tickets enviados', 'Pendientes de envío'], valores: [t.enviados, t.pendientes] },
+        conclusion: t.pendientes
+          ? `Hay <b>${numero(t.pendientes)}</b> ventas online cobradas con <b>${numero(t.entradas)} entradas</b> cuyos tickets no se enviaron. Reenviarlas desde la boletería o la cuenta del cliente.`
+          : 'Todos los pagos online confirmados tienen sus tickets enviados: no hay diferencias para conciliar.',
+        columnas: [
+          { titulo: 'Venta', ancho: 0.6 }, { titulo: 'Pago', ancho: 1 }, { titulo: 'Cliente', ancho: 1.4 }, { titulo: 'Correo', ancho: 1.6 },
+          { titulo: 'Función', ancho: 1.8 }, { titulo: 'Entradas', der: true, ancho: 0.7 }, { titulo: 'Importe', der: true, ancho: 0.9 }, { titulo: 'Referencia', ancho: 1 },
+        ],
+        filas: r.filas.map((x) => [
+          `N° ${x.venta.nro}`, `${fechaCorta(x.fecha)} ${x.hora}`, x.venta.clienteNombre, x.venta.clienteEmail || '—', nombreFuncion(x.venta.funcionId),
+          numero(Number(x.venta.cantidad) || 0), pesos(x.venta.total), x.pago?.referencia || '—',
+        ]),
+        nota: 'Incluye ventas online con pago aprobado (o confirmadas) y el correo con los tickets sin enviar. La venta más antigua aparece primero.',
+      };
+    },
+  },
   {
     id: 'permanencia',
     titulo: 'Permanencia de socios hasta que dejan de pagar',
@@ -22,6 +243,7 @@ export const INFORMES = [
     finalidad: 'Conocer cuánto tiempo, en promedio, los socios sostienen el pago de la cuota antes de dejar de pagar, para evaluar acciones de retención.',
     filtro: 'fechas',
     etiquetaFiltro: 'Fecha de alta del socio',
+    grupo: 'adicional',
     calcular(f) {
       const lista = db.socios.filter((s) => (!f.desde || s.fechaAlta >= f.desde) && (!f.hasta || s.fechaAlta <= f.hasta));
       const filas = [];
@@ -67,6 +289,7 @@ export const INFORMES = [
   },
   {
     id: 'demanda',
+    grupo: 'adicional',
     titulo: 'Funciones más demandadas',
     corto: 'Más demandadas',
     icono: 'trophy',
@@ -109,6 +332,7 @@ export const INFORMES = [
   },
   {
     id: 'ocupacion',
+    grupo: 'adicional',
     titulo: 'Demanda y ocupación por función',
     corto: 'Ocupación por función',
     icono: 'armchair',
@@ -152,6 +376,7 @@ export const INFORMES = [
   },
   {
     id: 'canal',
+    grupo: 'adicional',
     titulo: 'Recaudación por canal de venta',
     corto: 'Recaudación por canal',
     icono: 'store',
@@ -162,7 +387,7 @@ export const INFORMES = [
     etiquetaFiltro: 'Fecha de la venta',
     calcular(f) {
       const ventas = ventasConfirmadas(f);
-      const pagosOk = new Set(db.pagos.filter((p) => p.tipo === 'venta' && p.estado === 'aprobado').map((p) => p.origenId));
+      const pagosOk = pagosAprobadosPorVenta(db.pagos);
       const canales = ['presencial', 'online'].map((c) => {
         const vs = ventas.filter((v) => v.canal === c);
         const rec = vs.reduce((s, v) => s + v.total, 0);
@@ -191,6 +416,7 @@ export const INFORMES = [
   },
   {
     id: 'socios',
+    grupo: 'adicional',
     titulo: 'Compras de socios y no socios',
     corto: 'Socios vs. no socios',
     icono: 'users',
@@ -229,7 +455,12 @@ export const INFORMES = [
 ];
 
 let raizActual = null;
-let actualId = 'permanencia';
+let actualId = 'ventas-periodo';
+
+const GRUPOS = [
+  ['catedra', 'Reportes solicitados'],
+  ['adicional', 'Informes adicionales'],
+];
 const filtros = {};
 let grafico = null;
 let ultimaActualizacion = new Date();
@@ -274,7 +505,7 @@ export function alCambiarTema() {
 }
 
 function kpisGenerales() {
-  const confirmadas = db.ventas.filter((v) => v.estado === 'confirmada');
+  const confirmadas = ventasCobradas(db.ventas, db.pagos);
   const canceladas = db.ventas.filter((v) => v.estado === 'cancelada');
   const recaudacion = confirmadas.reduce((s, v) => s + v.total, 0) + canceladas.reduce((s, v) => s + v.total - v.reintegro, 0);
   const vendidas = db.entradas.filter((e) => e.estado === 'valida' || e.estado === 'usada').length;
@@ -291,7 +522,11 @@ function kpisGenerales() {
 
 function pintar(desdeVivo = false) {
   const inf = INFORMES.find((i) => i.id === actualId);
-  const f = (filtros[inf.id] ||= { preset: 'todo', desde: '', hasta: '', funcionId: '' });
+  const f = (filtros[inf.id] ||= { preset: 'todo', desde: '', hasta: '', funcionId: '', periodicidad: inf.periodicidades?.[0] || '', periodo: '' });
+  if (inf.filtro === 'periodo') {
+    const ops = inf.periodos(f.periodicidad);
+    if (!ops.some((o) => o.valor === f.periodo)) f.periodo = periodoPorDefecto(ops);
+  }
   const r = inf.calcular(f);
   const hora = ultimaActualizacion.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 
@@ -302,7 +537,9 @@ function pintar(desdeVivo = false) {
     ${kpisGenerales()}
     <div class="layout-lateral">
       <nav class="menu-lateral" role="tablist" aria-label="Informes disponibles">
-        ${INFORMES.map((i) => `<button role="tab" type="button" aria-selected="${i.id === inf.id}" data-inf="${i.id}">${icono(i.icono)}<span>${i.corto}<small>${i.nivel} · ${i.destinatario.split(' y ')[0]}</small></span></button>`).join('')}
+        ${GRUPOS.map(([g, nombre]) => `<p class="pequeno texto-3" role="presentation" style="margin:${g === 'catedra' ? '0' : '12px'} 14px 2px;text-transform:uppercase;letter-spacing:.08em;font-weight:700">${nombre}</p>${INFORMES.filter((i) => i.grupo === g)
+          .map((i) => `<button role="tab" type="button" aria-selected="${i.id === inf.id}" data-inf="${i.id}">${icono(i.icono)}<span>${i.corto}<small>${i.nivel} · ${i.destinatario.split(' y ')[0]}</small></span></button>`)
+          .join('')}`).join('')}
       </nav>
       <article class="informe panel" aria-labelledby="t-inf">
         <div class="informe__cab">
@@ -322,10 +559,10 @@ function pintar(desdeVivo = false) {
           <div class="tabla-envoltorio" style="max-height:420px">
             <table class="tabla"><thead><tr>${r.columnas.map((c) => `<th class="${c.der ? 'der' : ''}">${esc(c.titulo)}</th>`).join('')}</tr></thead>
             <tbody>${r.filas.length ? r.filas
-              .map((fila, i) => `<tr class="${r.resaltar === i ? 'seleccionada' : ''}">${fila
+              .map((fila, i) => `<tr class="${r.resaltar === i ? 'seleccionada' : ''}"${r.filasTotales && i >= r.filas.length - r.filasTotales ? ' style="font-weight:700"' : ''}>${fila
                 .map((celda, j) => {
                   const col = r.columnas[j];
-                  if (col.barra) return `<td class="der"><div class="fila" style="gap:8px;justify-content:flex-end;flex-wrap:nowrap"><span>${esc(celda)}</span><div class="barra-mini" style="width:70px"><span style="width:${(r.barras[i] * 100).toFixed(1)}%"></span></div></div></td>`;
+                  if (col.barra && r.barras?.[i] !== undefined) return `<td class="der"><div class="fila" style="gap:8px;justify-content:flex-end;flex-wrap:nowrap"><span>${esc(celda)}</span><div class="barra-mini" style="width:70px"><span style="width:${(r.barras[i] * 100).toFixed(1)}%"></span></div></div></td>`;
                   return `<td class="${col.der ? 'der' : ''}">${esc(celda)}</td>`;
                 })
                 .join('')}</tr>`)
@@ -351,6 +588,16 @@ function pintar(desdeVivo = false) {
 
 function filtrosHtml(inf, f) {
   if (inf.filtro === 'ninguno') return `<p class="pequeno texto-3">Este informe usa todos los datos registrados; no admite filtros.</p>`;
+  if (inf.filtro === 'periodo') {
+    const ops = inf.periodos(f.periodicidad);
+    return `<div class="filtros-informe">
+    <div class="campo"><span class="etiqueta-campo pequeno texto-3">Periodicidad</span>
+      <div class="segmentado">${inf.periodicidades.map((p) => `<button type="button" aria-pressed="${f.periodicidad === p}" data-periodicidad="${p}">${PERIODICIDAD[p]}</button>`).join('')}</div></div>
+    <div class="campo" style="min-width:260px;flex:1"><label for="f-periodo">${esc(inf.etiquetaFiltro)}</label><select class="entrada" id="f-periodo">${
+      ops.length ? ops.map((o) => `<option value="${o.valor}" ${o.valor === f.periodo ? 'selected' : ''}>${esc(o.texto)}</option>`).join('') : '<option value="">Sin datos registrados</option>'
+    }</select></div>
+  </div>`;
+  }
   const funcSel =
     inf.filtro === 'funcion'
       ? `<div class="campo" style="min-width:260px;flex:1"><label for="f-func">Función a graficar</label><select class="entrada" id="f-func"><option value="">Todas las del rango</option>${db.funciones
@@ -388,6 +635,19 @@ function activarFiltros(inf, f) {
   });
   r.querySelector('#f-func')?.addEventListener('change', (e) => {
     f.funcionId = e.target.value;
+    pintar();
+  });
+  r.querySelectorAll('[data-periodicidad]').forEach((b) =>
+    b.addEventListener('click', () => {
+      const anterior = f.periodo ? rangoPeriodo(f.periodicidad, f.periodo).desde : '';
+      f.periodicidad = b.dataset.periodicidad;
+      // Se conserva la fecha elegida: el nuevo período es el que la contiene, si tiene datos
+      f.periodo = anterior ? clavePeriodo(f.periodicidad, anterior) : '';
+      pintar();
+    })
+  );
+  r.querySelector('#f-periodo')?.addEventListener('change', (e) => {
+    f.periodo = e.target.value;
     pintar();
   });
 }
@@ -468,7 +728,9 @@ async function exportar(btn, inf, f, r) {
   c.remove();
   const textoFiltro =
     inf.filtro === 'ninguno'
-      ? 'Sin filtros (todos los datos)'
+      ? `Sin filtros (todos los datos al ${fechaCorta(hoyIso())})`
+      : inf.filtro === 'periodo'
+      ? `Periodicidad: ${PERIODICIDAD[f.periodicidad]} · ${inf.etiquetaFiltro}: ${textoPeriodo(f.periodicidad, f.periodo)}`
       : `${inf.etiquetaFiltro}: ${f.desde ? fechaCorta(f.desde) : 'inicio'} a ${f.hasta ? fechaCorta(f.hasta) : 'hoy'}${f.funcionId ? ` · Función ${fechaMedia(idx.funciones.get(f.funcionId).fecha)}` : ''}`;
   const doc = await pdfInforme({
     titulo: inf.titulo,
