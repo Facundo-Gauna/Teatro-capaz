@@ -24,6 +24,7 @@ function rng(semilla) {
   };
 }
 let azar = rng(20261103);
+const VENTAS_PENDIENTES_ENVIO = 45;
 const entre = (a, b) => a + Math.floor(azar() * (b - a + 1));
 const elegir = (lista) => lista[Math.floor(azar() * lista.length)];
 const pad = (n, l = 2) => String(n).padStart(l, '0');
@@ -469,6 +470,14 @@ function generar(destino = carpetaPorDefecto()) {
     v.reintegro = v.subtotal - v.descuento;
     entradas.filter((e) => e.ventaId === v.id).forEach((e) => (e.estado = 'cancelada'));
   }
+
+  // Las ventas online más recientes quedan con el correo de tickets sin enviar (cola del correo),
+  // para que el listado de tickets pendientes de envío y su gráfico tengan casos
+  ventas
+    .filter((v) => v.canal === 'online' && v.estado === 'confirmada')
+    .sort((a, b) => `${b.fecha} ${b.hora}`.localeCompare(`${a.fecha} ${a.hora}`))
+    .slice(0, VENTAS_PENDIENTES_ENVIO)
+    .forEach((v) => (v.emailEnviado = false));
 
   // Los socios también figuran como clientes de cuotas pagadas
   for (const c of cuotas) {

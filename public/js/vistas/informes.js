@@ -1,23 +1,19 @@
 // Informes para la Gerencia (rol encargado o administrador).
 // Cada informe se recalcula al instante cuando cambian los datos (ventas, cuotas, socios).
-// Primero van los tres reportes pedidos por la cátedra (con periodicidad) y el listado de
-// control de la Entrega 3; después, los informes adicionales del grupo.
+// Van los tres reportes pedidos por la cátedra (con periodicidad) y el listado de
+// control de la Entrega 3.
 // Para agregar un informe nuevo, sumar un objeto a la lista INFORMES con su función calcular().
 // Los cálculos puros (sin pantalla) están en ../informes-calculos.js.
 import { db, idx, alCambiar, config } from '../estado.js';
-import { estadoSocio, periodos, hoyIso, sumarDias, isoFecha, ubicaciones, vencimiento } from '../reglas.js';
+import { estadoSocio, hoyIso, sumarDias, isoFecha, ubicaciones, vencimiento } from '../reglas.js';
 import { icono, esc, pesos, numero, porcentaje, fechaCorta, fechaMedia, periodoTexto, aviso, setCargando } from '../ui.js';
 import { pdfInforme, descargar } from '../pdf.js';
 import {
-  ventasCobradas, pagosAprobadosPorVenta, rangoPeriodo, clavePeriodo, periodosConDatos, listaMeses,
+  ventasCobradas, rangoPeriodo, clavePeriodo, periodosConDatos, listaMeses,
   reporteVentas, reporteAsistencia, reporteCuotasSocios, capacidadHabilitada, pagosConTicketsPendientes,
 } from '../informes-calculos.js';
 
 const PALETA = ['#7a3d9e', '#d9ad55', '#3f9a83', '#c46a4a', '#5f7fbf', '#b0476e', '#8a8f9c'];
-
-// Solo cuentan las ventas con cobro confirmado (ver informes-calculos.js)
-const ventasConfirmadas = (f) => ventasCobradas(db.ventas, db.pagos).filter((v) => (!f.desde || v.fecha >= f.desde) && (!f.hasta || v.fecha <= f.hasta));
-const entradasDe = (venta) => (idx.entradasPorVenta.get(venta.id) || []).filter((e) => e.estado === 'valida' || e.estado === 'usada');
 
 const PERIODICIDAD = { diario: 'Diario', semanal: 'Semanal', mensual: 'Mensual' };
 const CANAL = { presencial: 'Boletería', online: 'Online' };
@@ -233,225 +229,6 @@ export const INFORMES = [
       };
     },
   },
-  {
-    id: 'permanencia',
-    titulo: 'Permanencia de socios hasta que dejan de pagar',
-    corto: 'Permanencia de socios',
-    icono: 'hourglass',
-    destinatario: 'Gerencia General',
-    nivel: 'Estratégico',
-    finalidad: 'Conocer cuánto tiempo, en promedio, los socios sostienen el pago de la cuota antes de dejar de pagar, para evaluar acciones de retención.',
-    filtro: 'fechas',
-    etiquetaFiltro: 'Fecha de alta del socio',
-    grupo: 'adicional',
-    calcular(f) {
-      const lista = db.socios.filter((s) => (!f.desde || s.fechaAlta >= f.desde) && (!f.hasta || s.fechaAlta <= f.hasta));
-      const filas = [];
-      const dejaron = [];
-      const activos = [];
-      for (const s of lista) {
-        const est = estadoSocio(s);
-        const ultimo = est.ultimaPagada?.periodo;
-        const meses = ultimo ? periodos(s.fechaAlta.slice(0, 7), ultimo).length : 0;
-        const dejo = s.estado === 'baja' || est.vencidas.length >= 2;
-        if (dejo) dejaron.push(meses);
-        else activos.push(meses);
-        if (dejo)
-          filas.push({ s, meses, ultimo, situacion: s.estado === 'baja' ? `Baja ${fechaCorta(s.fechaBaja)}` : `Deuda de ${est.vencidas.length} períodos` });
-      }
-      const prom = dejaron.length ? dejaron.reduce((a, b) => a + b, 0) / dejaron.length : 0;
-      const promActivos = activos.length ? activos.reduce((a, b) => a + b, 0) / activos.length : 0;
-      const rangos = [
-        ['1 a 3 meses', (m) => m <= 3],
-        ['4 a 6 meses', (m) => m >= 4 && m <= 6],
-        ['7 a 12 meses', (m) => m >= 7 && m <= 12],
-        ['Más de 12 meses', (m) => m > 12],
-      ];
-      const valores = rangos.map(([, fn]) => dejaron.filter(fn).length);
-      const primerSemestre = dejaron.length ? (valores[0] + valores[1]) / dejaron.length : 0;
-      filas.sort((a, b) => a.meses - b.meses);
-      return {
-        kpis: [
-          { etiqueta: 'Permanencia promedio hasta dejar de pagar', valor: `${prom.toFixed(1).replace('.', ',')} meses` },
-          { etiqueta: 'Socios que dejaron de pagar', valor: `${dejaron.length} de ${lista.length}` },
-          { etiqueta: 'Tasa de abandono', valor: porcentaje(lista.length ? dejaron.length / lista.length : 0, 1) },
-          { etiqueta: 'Antigüedad promedio de los que siguen', valor: `${promActivos.toFixed(1).replace('.', ',')} meses` },
-        ],
-        torta: { titulo: 'Meses pagados antes de dejar de pagar', etiquetas: rangos.map((r) => r[0]), valores },
-        conclusion: dejaron.length
-          ? `En promedio, los socios dejan de pagar a los <b>${prom.toFixed(1).replace('.', ',')} meses</b> de asociarse. El <b>${porcentaje(primerSemestre)}</b> de los que abandonan lo hace dentro de los primeros seis meses.`
-          : 'Ningún socio del período elegido dejó de pagar.',
-        columnas: [{ titulo: 'Socio', ancho: 2 }, { titulo: 'Alta' }, { titulo: 'Último período pagado', ancho: 1.4 }, { titulo: 'Meses pagados', der: true }, { titulo: 'Situación', ancho: 1.6 }],
-        filas: filas.map((r) => [`${r.s.nombre} ${r.s.apellido} (N° ${r.s.nroSocio})`, fechaCorta(r.s.fechaAlta), r.ultimo ? periodoTexto(r.ultimo) : 'Ninguno', String(r.meses), r.situacion]),
-        nota: 'Se considera que un socio dejó de pagar cuando se registró su baja o cuando adeuda dos o más períodos vencidos.',
-      };
-    },
-  },
-  {
-    id: 'demanda',
-    grupo: 'adicional',
-    titulo: 'Funciones más demandadas',
-    corto: 'Más demandadas',
-    icono: 'trophy',
-    destinatario: 'Gerencia General',
-    nivel: 'Estratégico',
-    finalidad: 'Identificar las obras con mayor convocatoria para decidir si conviene agregar, modificar o cancelar funciones.',
-    filtro: 'fechas',
-    etiquetaFiltro: 'Fecha de la venta',
-    calcular(f) {
-      const porObra = new Map();
-      for (const v of ventasConfirmadas(f)) {
-        const ents = entradasDe(v);
-        if (!ents.length) continue;
-        const fn = idx.funciones.get(ents[0].funcionId);
-        const r = porObra.get(fn.obraId) || { entradas: 0, ventas: 0, recaudacion: 0 };
-        r.entradas += ents.length;
-        r.ventas++;
-        r.recaudacion += v.total;
-        porObra.set(fn.obraId, r);
-      }
-      const ranking = [...porObra.entries()].map(([obraId, r]) => ({ obra: idx.obras.get(obraId), ...r, funciones: db.funciones.filter((x) => x.obraId === obraId).length })).sort((a, b) => b.entradas - a.entradas);
-      const total = ranking.reduce((s, r) => s + r.entradas, 0);
-      const top = ranking.slice(0, 5);
-      const otras = ranking.slice(5).reduce((s, r) => s + r.entradas, 0);
-      return {
-        kpis: [
-          { etiqueta: 'Entradas vendidas', valor: numero(total) },
-          { etiqueta: 'Obra más pedida', valor: ranking[0]?.obra.nombre || '—' },
-          { etiqueta: 'Participación de la primera', valor: ranking[0] ? porcentaje(ranking[0].entradas / total, 1) : '—' },
-          { etiqueta: 'Promedio por función', valor: ranking.length ? numero(Math.round(total / ranking.reduce((s, r) => s + r.funciones, 0))) : '—' },
-        ],
-        torta: { titulo: 'Entradas vendidas por obra', etiquetas: [...top.map((r) => r.obra.nombre), ...(otras ? ['Otras'] : [])], valores: [...top.map((r) => r.entradas), ...(otras ? [otras] : [])] },
-        conclusion: ranking[0]
-          ? `<b>${esc(ranking[0].obra.nombre)}</b> encabeza la demanda con ${numero(ranking[0].entradas)} entradas (${porcentaje(ranking[0].entradas / total)} del total). ${ranking.length > 1 ? `Le sigue ${esc(ranking[1].obra.nombre)}.` : ''}`
-          : 'No hay ventas en el período elegido.',
-        columnas: [{ titulo: 'Puesto', ancho: 0.6 }, { titulo: 'Obra', ancho: 2 }, { titulo: 'Género' }, { titulo: 'Funciones', der: true, ancho: 0.8 }, { titulo: 'Entradas', der: true, ancho: 0.8 }, { titulo: 'Recaudación', der: true, ancho: 1.2 }],
-        filas: ranking.map((r, i) => [`${i + 1}°`, r.obra.nombre, idx.generos.get(r.obra.generoId).nombre, String(r.funciones), numero(r.entradas), pesos(r.recaudacion)]),
-      };
-    },
-  },
-  {
-    id: 'ocupacion',
-    grupo: 'adicional',
-    titulo: 'Demanda y ocupación por función',
-    corto: 'Ocupación por función',
-    icono: 'armchair',
-    destinatario: 'Gerencia General',
-    nivel: 'Estratégico',
-    finalidad: 'Analizar la convocatoria de cada función sobre las ubicaciones habilitadas (350 plateas y 250 palcos) para evaluar cambios en la programación.',
-    filtro: 'funcion',
-    etiquetaFiltro: 'Fecha de la función',
-    calcular(f) {
-      const cap = ubicaciones().length;
-      const funcs = db.funciones
-        .filter((x) => (!f.desde || x.fecha >= f.desde) && (!f.hasta || x.fecha <= f.hasta))
-        .sort((a, b) => (a.fecha + a.hora).localeCompare(b.fecha + b.hora))
-        .map((x) => {
-          const vendidas = (idx.entradasPorFuncion.get(x.id) || []).filter((e) => e.estado === 'valida' || e.estado === 'usada').length;
-          return { fn: x, vendidas, libres: cap - vendidas, ocup: vendidas / cap };
-        });
-      const sel = f.funcionId ? funcs.filter((r) => r.fn.id === f.funcionId) : funcs;
-      const vend = sel.reduce((s, r) => s + r.vendidas, 0);
-      const tot = sel.length * cap;
-      const prom = funcs.length ? funcs.reduce((s, r) => s + r.ocup, 0) / funcs.length : 0;
-      const orden = funcs.slice().sort((a, b) => b.ocup - a.ocup);
-      const nombre = (r) => `${idx.obras.get(r.fn.obraId).nombre} (${fechaCorta(r.fn.fecha)})`;
-      return {
-        kpis: [
-          { etiqueta: f.funcionId ? 'Ocupación de la función' : 'Ocupación del conjunto', valor: porcentaje(tot ? vend / tot : 0, 1) },
-          { etiqueta: 'Ubicaciones vendidas', valor: `${numero(vend)} de ${numero(tot)}` },
-          { etiqueta: 'Ocupación promedio por función', valor: porcentaje(prom, 1) },
-          { etiqueta: 'Funciones analizadas', valor: String(funcs.length) },
-        ],
-        torta: { titulo: f.funcionId ? 'Ubicaciones de la función' : 'Ubicaciones de las funciones filtradas', etiquetas: ['Vendidas', 'Disponibles'], valores: [vend, tot - vend] },
-        conclusion: funcs.length
-          ? `La ocupación promedio es <b>${porcentaje(prom, 1)}</b>. La función más llena es <b>${esc(nombre(orden[0]))}</b> con ${porcentaje(orden[0].ocup)}; la de menor convocatoria, ${esc(nombre(orden[orden.length - 1]))} con ${porcentaje(orden[orden.length - 1].ocup)}.`
-          : 'No hay funciones en el rango elegido.',
-        columnas: [{ titulo: 'Fecha', ancho: 1 }, { titulo: 'Obra', ancho: 2 }, { titulo: 'Sala', ancho: 0.8 }, { titulo: 'Vendidas', der: true, ancho: 0.8 }, { titulo: 'Libres', der: true, ancho: 0.8 }, { titulo: 'Ocupación', der: true, ancho: 1, barra: true }],
-        filas: funcs.map((r) => [`${fechaCorta(r.fn.fecha)} ${r.fn.hora}`, idx.obras.get(r.fn.obraId).nombre, idx.salas.get(r.fn.salaId).nombre, numero(r.vendidas), numero(r.libres), porcentaje(r.ocup, 1)]),
-        barras: funcs.map((r) => r.ocup),
-        resaltar: f.funcionId ? funcs.findIndex((r) => r.fn.id === f.funcionId) : -1,
-      };
-    },
-  },
-  {
-    id: 'canal',
-    grupo: 'adicional',
-    titulo: 'Recaudación por canal de venta',
-    corto: 'Recaudación por canal',
-    icono: 'store',
-    destinatario: 'Gerencia Administrativa',
-    nivel: 'Táctico',
-    finalidad: 'Controlar los ingresos y comparar las ventas presenciales con las online, verificando que cada venta registrada tenga su pago confirmado.',
-    filtro: 'fechas',
-    etiquetaFiltro: 'Fecha de la venta',
-    calcular(f) {
-      const ventas = ventasConfirmadas(f);
-      const pagosOk = pagosAprobadosPorVenta(db.pagos);
-      const canales = ['presencial', 'online'].map((c) => {
-        const vs = ventas.filter((v) => v.canal === c);
-        const rec = vs.reduce((s, v) => s + v.total, 0);
-        return {
-          canal: c, ventas: vs.length, entradas: vs.reduce((s, v) => s + entradasDe(v).length, 0), recaudacion: rec,
-          cargo: vs.reduce((s, v) => s + v.cargoServicio, 0), promedio: vs.length ? rec / vs.length : 0, sinPago: vs.filter((v) => !pagosOk.has(v.id)).length,
-        };
-      });
-      const total = canales[0].recaudacion + canales[1].recaudacion;
-      const dif = canales[0].sinPago + canales[1].sinPago;
-      return {
-        kpis: [
-          { etiqueta: 'Recaudación total', valor: pesos(total) },
-          { etiqueta: 'Participación online', valor: porcentaje(total ? canales[1].recaudacion / total : 0, 1) },
-          { etiqueta: 'Cargo por servicio online', valor: pesos(canales[1].cargo) },
-          { etiqueta: 'Ventas sin pago confirmado', valor: String(dif) },
-        ],
-        torta: { titulo: 'Recaudación por canal', etiquetas: ['Boletería (presencial)', 'Online'], valores: canales.map((c) => c.recaudacion) },
-        conclusion: total
-          ? `El canal online aporta el <b>${porcentaje(canales[1].recaudacion / total)}</b> de la recaudación y la boletería el <b>${porcentaje(canales[0].recaudacion / total)}</b>. ${dif ? `Hay ${dif} ventas sin pago confirmado para revisar.` : 'Todas las ventas registradas tienen su pago confirmado: no hay diferencias entre canales.'}`
-          : 'No hay ventas en el período elegido.',
-        columnas: [{ titulo: 'Canal', ancho: 1.6 }, { titulo: 'Ventas', der: true }, { titulo: 'Entradas', der: true }, { titulo: 'Ticket promedio', der: true, ancho: 1.2 }, { titulo: 'Recaudación', der: true, ancho: 1.3 }, { titulo: 'Sin pago', der: true, ancho: 0.8 }],
-        filas: canales.map((c) => [c.canal === 'online' ? 'Online' : 'Boletería (presencial)', numero(c.ventas), numero(c.entradas), pesos(c.promedio), pesos(c.recaudacion), String(c.sinPago)]),
-      };
-    },
-  },
-  {
-    id: 'socios',
-    grupo: 'adicional',
-    titulo: 'Compras de socios y no socios',
-    corto: 'Socios vs. no socios',
-    icono: 'users',
-    destinatario: 'Gerencia General y Departamento de Socios',
-    nivel: 'Táctico',
-    finalidad: 'Medir cuánto compran los socios frente al resto del público y cuánto representa el descuento del 30 % otorgado.',
-    filtro: 'fechas',
-    etiquetaFiltro: 'Fecha de la venta',
-    calcular(f) {
-      const ventas = ventasConfirmadas(f);
-      const grupos = [true, false].map((soc) => {
-        const vs = ventas.filter((v) => v.esSocio === soc);
-        return {
-          nombre: soc ? 'Socios' : 'No socios', ventas: vs.length, entradas: vs.reduce((s, v) => s + entradasDe(v).length, 0),
-          descuento: vs.reduce((s, v) => s + v.descuento, 0), recaudacion: vs.reduce((s, v) => s + v.total, 0),
-        };
-      });
-      const totE = grupos[0].entradas + grupos[1].entradas;
-      const promos = ventas.filter((v) => !v.esSocio && v.descuento > 0);
-      return {
-        kpis: [
-          { etiqueta: 'Entradas compradas por socios', valor: porcentaje(totE ? grupos[0].entradas / totE : 0, 1) },
-          { etiqueta: 'Descuento de socios otorgado', valor: pesos(grupos[0].descuento) },
-          { etiqueta: 'Descuento por promociones', valor: pesos(promos.reduce((s, v) => s + v.descuento, 0)) },
-          { etiqueta: 'Entradas por compra de socios', valor: grupos[0].ventas ? (grupos[0].entradas / grupos[0].ventas).toFixed(1).replace('.', ',') : '—' },
-        ],
-        torta: { titulo: 'Entradas por tipo de cliente', etiquetas: grupos.map((g) => g.nombre), valores: grupos.map((g) => g.entradas) },
-        conclusion: totE
-          ? `Los socios compraron el <b>${porcentaje(grupos[0].entradas / totE)}</b> de las entradas y recibieron <b>${pesos(grupos[0].descuento)}</b> en descuentos.`
-          : 'No hay ventas en el período elegido.',
-        columnas: [{ titulo: 'Tipo de cliente', ancho: 1.5 }, { titulo: 'Ventas', der: true }, { titulo: 'Entradas', der: true }, { titulo: 'Descuentos', der: true, ancho: 1.2 }, { titulo: 'Recaudación', der: true, ancho: 1.3 }],
-        filas: grupos.map((g) => [g.nombre, numero(g.ventas), numero(g.entradas), pesos(g.descuento), pesos(g.recaudacion)]),
-      };
-    },
-  },
 ];
 
 let raizActual = null;
@@ -459,7 +236,6 @@ let actualId = 'ventas-periodo';
 
 const GRUPOS = [
   ['catedra', 'Reportes solicitados'],
-  ['adicional', 'Informes adicionales'],
 ];
 const filtros = {};
 let grafico = null;

@@ -115,7 +115,7 @@ El enunciado del caso no menciona estas tres reglas. Las agregamos como **decisi
 
 ## Informes
 
-Los tres reportes pedidos por la cátedra van primero, redactados con “Emitir” y con su periodicidad; después, el listado de control de la Entrega 3 y los informes adicionales del grupo.
+Los tres reportes pedidos por la cátedra van primero, redactados con “Emitir” y con su periodicidad; después, el listado de control de la Entrega 3.
 
 | Informe | Periodicidad | Destinatario | Nivel |
 |---|---|---|---|
@@ -124,7 +124,7 @@ Los tres reportes pedidos por la cátedra van primero, redactados con “Emitir�
 | Emitir reporte mensual de estado de cuenta y cuotas de socios | Mensual | Departamento de Socios y Gerencia Administrativa | Táctico |
 | Emitir listado de pagos confirmados con tickets pendientes de envío | A demanda | Administración y Boletería | Operativo (control) |
 
-**Informes adicionales**: permanencia de socios, funciones más demandadas, demanda y ocupación por función, recaudación por canal y compras de socios y no socios.
+Los datos de ejemplo dejan algunas ventas online recientes con el correo de tickets sin enviar, para que el listado de tickets pendientes de envío y su gráfico muestren casos.
 
 Para agregar un informe, sumá un objeto a la lista `INFORMES` en `public/js/vistas/informes.js` con su función `calcular()` (los cálculos de los reportes de la cátedra están en `public/js/informes-calculos.js`).
 
