@@ -88,7 +88,13 @@ test('POST /api/guardar persiste en DATA_DIR y no en datos/ del repositorio', as
     body: JSON.stringify({ tablas: { generos }, origen: 'test', motivo: 'prueba' }),
   });
   assert.equal(r.status, 200);
-  assert.deepEqual(await r.json(), { ok: true, tablas: ['generos'] });
+  const respuesta = await r.json();
+  assert.equal(respuesta.ok, true);
+  assert.deepEqual(respuesta.tablas, ['generos']);
+  assert.ok(respuesta.version, 'el guardado devuelve la nueva versión de los datos');
+
+  const v = await (await fetch(base + '/api/version')).json();
+  assert.equal(v.version, respuesta.version);
 
   assert.match(readFileSync(join(dir, 'datos', 'generos.txt'), 'utf8'), new RegExp(marca));
   assert.doesNotMatch(readFileSync(join(DATOS_REPO, 'generos.txt'), 'utf8'), new RegExp(marca));
