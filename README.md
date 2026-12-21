@@ -3,7 +3,7 @@
 TPI de **Sistemas y Procesos de Negocio** · Ingeniería en Sistemas de Información · UTN FRVM
 Desarrollado por **Punto y Hacha** — *“Tenemos el truco para elevar tu empresa”*
 
-**Demo en línea:** [https://teatro-capaz-production.up.railway.app/](https://teatro-capaz-production.up.railway.app/)
+**Demo en línea:** [https://teatro-capaz.vercel.app/](https://teatro-capaz.vercel.app/)
 
 Prototipo funcional del Sistema de Información del Teatro CaPaz S.A. Su objetivo es brindar información sobre los procesos de **Venta de Entradas**, **Programación de Funciones** y **Asociación de Socios** para el nivel operativo, táctico y estratégico del teatro.
 
@@ -43,6 +43,22 @@ node server.js
 ```
 
 Luego abrir **http://localhost:3000**. Las pruebas automáticas se ejecutan con `npm test`.
+
+## Despliegue en Vercel
+
+El repositorio se despliega en Vercel sin configuración adicional (ver `vercel.json`):
+
+- Los archivos de `public/` los sirve directamente la CDN de Vercel.
+- Los pedidos `/api/*` los atiende la función `api/index.js`, que usa el mismo código que el servidor local (`lib/aplicacion.js`).
+- Como las funciones de Vercel no tienen un disco que se conserve, los archivos de datos se guardan en un almacén **Vercel Blob** privado, con el mismo formato `.txt` (un archivo por entidad, dentro de la carpeta `datos/`). La primera vez se copian los `.txt` del repositorio.
+- En Vercel las pestañas abiertas consultan cada 10 segundos si cambió algún archivo, en lugar de mantener una conexión abierta con el servidor.
+
+Variables de entorno del proyecto en Vercel:
+
+| Variable | Uso |
+|---|---|
+| `BLOB_READ_WRITE_TOKEN` | La crea Vercel al conectar el almacén Blob al proyecto. Si no existe, los datos se guardan en la carpeta local. |
+| `GMAIL_USER`, `GMAIL_APP_PASSWORD` | Opcionales: envío real de entradas y recibos por correo (ver `.env.example`). |
 
 ## Tecnologías
 

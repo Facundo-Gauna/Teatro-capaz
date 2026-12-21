@@ -3,17 +3,19 @@
 // a las demás pestañas abiertas (tiempo real).
 
 export const db = {};
-export const meta = { email: 'simulado', cargado: false };
+export const meta = { email: 'simulado', cargado: false, version: null, tiempoReal: 'eventos' };
 const ORIGEN = Math.random().toString(36).slice(2);
 const oyentes = new Set();
 
 export async function cargar() {
   const res = await fetch('/api/datos', { cache: 'no-store' });
   if (!res.ok) throw new Error('No se pudieron leer los archivos de datos');
-  const { datos, email } = await res.json();
+  const { datos, email, version, tiempoReal } = await res.json();
   for (const k of Object.keys(db)) delete db[k];
   Object.assign(db, datos);
   meta.email = email;
+  meta.version = version ?? null;
+  meta.tiempoReal = tiempoReal || 'eventos';
   meta.cargado = true;
   indexar();
 }
@@ -74,6 +76,10 @@ export async function guardar(tablas, motivo = '') {
       } catch {}
       throw new Error('No se pudo guardar en los archivos' + (detalle ? `: ${detalle}` : ''));
     }
+    try {
+      const { version } = await res.json();
+      if (version) meta.version = version;
+    } catch {}
   } catch (e) {
     await resincronizar();
     throw e;
@@ -121,6 +127,7 @@ function notificar(evento) {
 }
 
 export function escucharServidor() {
+  if (meta.tiempoReal === 'sondeo') return sondearServidor();
   if (!('EventSource' in window)) return;
   const es = new EventSource('/api/eventos');
   es.onmessage = async (m) => {
@@ -134,6 +141,31 @@ export function escucharServidor() {
     await cargar();
     notificar({ ...ev, propio: false });
   };
+}
+
+// En Vercel no hay una conexión abierta con el servidor: mientras la pestaña está
+// visible se consulta cada pocos segundos si cambió algún archivo de datos.
+function sondearServidor() {
+  const INTERVALO = 10000;
+  let consultando = false;
+  async function consultar() {
+    if (consultando || document.visibilityState !== 'visible') return;
+    consultando = true;
+    try {
+      const res = await fetch('/api/version', { cache: 'no-store' });
+      if (!res.ok) return;
+      const ev = await res.json();
+      if (!ev.version || ev.version === meta.version) return;
+      await cargar();
+      notificar({ tipo: 'cambio', tablas: ev.tablas || Object.keys(db), motivo: ev.motivo || '', origen: ev.origen || '', propio: false });
+    } catch {
+      // Sin conexión: se vuelve a intentar en la próxima consulta
+    } finally {
+      consultando = false;
+    }
+  }
+  setInterval(consultar, INTERVALO);
+  document.addEventListener('visibilitychange', consultar);
 }
 
 // ---------------------------------------------------------------------------

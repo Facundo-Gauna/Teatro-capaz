@@ -1,0 +1,18 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "regions": [
+    "gru1"
+  ],
+  "functions": {
+    "api/index.js": {
+      "includeFiles": "{datos,scripts}/**"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/:ruta*",
+      "destination": "/api/index?__ruta=:ruta*"
+    }
+  ]
+}
