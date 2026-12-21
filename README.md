@@ -3,7 +3,7 @@
 TPI de **Sistemas y Procesos de Negocio** · Ingeniería en Sistemas de Información · UTN FRVM
 Desarrollado por **Punto y Hacha** — *“Tenemos el truco para elevar tu empresa”*
 
-**Demo en línea:** [https://teatro-capaz-production.up.railway.app/](https://teatro-capaz-production.up.railway.app/)
+**Demo en línea:** [https://teatro-capaz.vercel.app/](https://teatro-capaz.vercel.app/)
 
 Prototipo funcional del Sistema de Información del Teatro CaPaz S.A. Su objetivo es brindar información sobre los procesos de **Venta de Entradas**, **Programación de Funciones** y **Asociación de Socios** para el nivel operativo, táctico y estratégico del teatro.
 
