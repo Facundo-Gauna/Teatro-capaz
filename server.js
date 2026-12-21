@@ -10,19 +10,17 @@ const { manejar, preparar, almacen, emailReal } = require('./lib/aplicacion');
 const PUERTO = Number(process.env.PORT) || 3000;
 const servidor = http.createServer(manejar);
 
-preparar()
-  .then(() => {
-    servidor.listen(PUERTO, () => {
-      console.log('');
-      console.log('  Teatro CaPaz S.A. — prototipo del Sistema de Información');
-      console.log(`  Abrí el navegador en  http://localhost:${PUERTO}`);
-      console.log(`  Datos: ${almacen.descripcion}`);
-      console.log(`  Email: ${emailReal() ? 'envío real con Gmail' : 'simulado (ver README para activarlo)'}`);
-      console.log('  Desarrollado por Punto y Hacha — Ctrl+C para detener');
-      console.log('');
-    });
-  })
-  .catch((e) => {
-    console.error('  No se pudieron preparar los archivos de datos:', e);
-    process.exit(1);
-  });
+// Prepara (o siembra) los archivos de datos antes del primer pedido
+preparar().catch((e) => console.error('  No se pudieron preparar los archivos de datos:', e));
+
+servidor.listen(PUERTO, () => {
+  console.log('');
+  console.log('  Teatro CaPaz S.A. — prototipo del Sistema de Información');
+  console.log(`  Abrí el navegador en  http://localhost:${PUERTO}`);
+  console.log(`  Datos: ${almacen.descripcion}`);
+  console.log(`  Email: ${emailReal() ? 'envío real con Gmail' : 'simulado (ver README para activarlo)'}`);
+  console.log('  Desarrollado por Punto y Hacha — Ctrl+C para detener');
+  console.log('');
+});
+
+module.exports = servidor;
